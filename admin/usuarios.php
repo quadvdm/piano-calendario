@@ -86,9 +86,101 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'grant
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'make_profesor') {
+    if (!in_array((string)($_SESSION['user_role'] ?? ''), ['admin', 'admin-profesor'], true)) {
+        http_response_code(403);
+        exit('No tienes permisos para realizar esta acción.');
+    }
+
+    $postedToken = (string)($_POST['csrf_token'] ?? '');
+    if (!hash_equals($csrfToken, $postedToken)) {
+        http_response_code(403);
+        exit('Solicitud no válida. Recarga la página e inténtalo nuevamente.');
+    }
+
+    $targetId = (int)($_POST['user_id'] ?? 0);
+    $status = 'invalid-user';
+
+    if ($targetId > 0) {
+        try {
+            $conn->begin_transaction();
+
+            $st = $conn->prepare("SELECT nombre, apellido, email, telefono, rol, activo, fecha_eliminacion FROM usuarios WHERE id = ? LIMIT 1 FOR UPDATE");
+            $st->bind_param('i', $targetId);
+            $st->execute();
+            $target = $st->get_result()->fetch_assoc();
+            $st->close();
+
+            if (!$target || (int)$target['activo'] !== 1 || $target['fecha_eliminacion'] !== null) {
+                $conn->rollback();
+                $status = 'invalid-user';
+            } elseif (in_array($target['rol'], ['profesor', 'admin-profesor'], true)) {
+                $conn->rollback();
+                $status = 'already-profesor';
+            } elseif (!in_array($target['rol'], ['alumno', 'admin'], true)) {
+                $conn->rollback();
+                $status = 'invalid-role';
+            } else {
+                $newRole = $target['rol'] === 'admin' ? 'admin-profesor' : 'profesor';
+                $nombrePublico = trim((string)$target['nombre'] . ' ' . (string)$target['apellido']);
+                if ($nombrePublico === '') { $nombrePublico = (string)$target['email']; }
+                $email    = (string)$target['email'];
+                $telefono = (string)($target['telefono'] ?? '');
+
+                $stU = $conn->prepare("UPDATE usuarios SET rol = ?, nivel = 'avanzado' WHERE id = ?");
+                $stU->bind_param('si', $newRole, $targetId);
+                $stU->execute();
+                $stU->close();
+
+                $stChk = $conn->prepare("SELECT id FROM profesores WHERE id = ? LIMIT 1");
+                $stChk->bind_param('i', $targetId);
+                $stChk->execute();
+                $existe = $stChk->get_result()->fetch_assoc();
+                $stChk->close();
+
+                if (!$existe) {
+                    $experiencia = '5 años';
+                    $vacio = '';
+                    $activo = 1;
+                    $stP = $conn->prepare("INSERT INTO profesores (id, nombre, especialidad, experiencia, telefono, email, descripcion, activo) VALUES (?,?,?,?,?,?,?,?)");
+                    $stP->bind_param('issssssi', $targetId, $nombrePublico, $vacio, $experiencia, $telefono, $email, $vacio, $activo);
+                    $stP->execute();
+                    $stP->close();
+                }
+
+                if ((int)($_SESSION['user_id'] ?? 0) !== $targetId) {
+                    enviarNotificacion($conn, $targetId, 'Se te ha otorgado el rol de ' . strtoupper($newRole) . '. Ahora tienes acceso a herramientas de enseñanza.', 'success', 'mis-reservas.php');
+                }
+
+                $conn->commit();
+                $status = 'profesor-granted';
+            }
+        } catch (Throwable $e) {
+            try {
+                if (!$conn->rollback()) {
+                    error_log('No se pudo revertir la conversión a profesor desde admin/usuarios.php.');
+                }
+            } catch (Throwable $rollbackError) {
+                error_log('Falló la reversión de la conversión a profesor: ' . $rollbackError->getMessage());
+            }
+            error_log('No se pudo convertir el usuario en profesor desde admin/usuarios.php: ' . $e->getMessage());
+            $status = 'save-error';
+        }
+    }
+
+    header('Location: usuarios.php?' . http_build_query([
+        'q' => $q,
+        'p' => $page,
+        'status' => $status
+    ]));
+    exit;
+}
+
 $statusMessages = [
     'admin-granted' => 'Permisos de administrador otorgados correctamente.',
     'already-admin' => 'Este usuario ya tiene permisos de administrador.',
+    'profesor-granted' => 'Usuario convertido en profesor. Completa su perfil (especialidades, foto) en el módulo Profesores.',
+    'already-profesor' => 'Este usuario ya es profesor.',
     'invalid-user' => 'No se encontró un usuario válido para actualizar.',
     'invalid-role' => 'El rol de este usuario no permite esta acción.',
     'save-error' => 'No se pudo actualizar el rol. Revisa el registro del servidor.'
@@ -235,7 +327,7 @@ h1 { font-size: 1.5rem; letter-spacing: -0.5px; font-weight: 800; margin-bottom:
 <h1>Gestión de Usuarios</h1>
 
 <?php if (isset($statusMessages[$status])): ?>
-  <p role="status" style="color:<?= $status === 'admin-granted' || $status === 'already-admin' ? '#4ade80' : '#f87171' ?>; font-weight:700;">
+  <p role="status" style="color:<?= in_array($status, ['admin-granted', 'already-admin', 'profesor-granted', 'already-profesor'], true) ? '#4ade80' : '#f87171' ?>; font-weight:700;">
     <?= htmlspecialchars($statusMessages[$status], ENT_QUOTES, 'UTF-8') ?>
   </p>
 <?php endif; ?>
@@ -325,6 +417,19 @@ h1 { font-size: 1.5rem; letter-spacing: -0.5px; font-weight: 800; margin-bottom:
                           <button class="btn2 small" type="submit" style="color:#a5b4fc; border-color:rgba(99,102,241,0.3);">
                               <?= $rol === 'profesor' ? 'Dar admin + profesor' : 'Hacer admin' ?>
                           </button>
+                      </form>
+                  <?php endif; ?>
+                  <?php if (
+                      (int)$u['activo'] === 1
+                      && in_array($rol, ['alumno', 'admin'], true)
+                  ): ?>
+                      <form method="post" action="usuarios.php" style="margin:0;" onsubmit="return confirm('¿Convertir a este usuario en profesor?');">
+                          <input type="hidden" name="action" value="make_profesor">
+                          <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                          <input type="hidden" name="q" value="<?= htmlspecialchars($q, ENT_QUOTES, 'UTF-8') ?>">
+                          <input type="hidden" name="p" value="<?= (int)$page ?>">
+                          <button class="btn2 small" type="submit" style="color:#c4b5fd; border-color:rgba(139,92,246,0.3);">Hacer profesor</button>
                       </form>
                   <?php endif; ?>
                   <a class="btn2 small btn-danger" href="usuarios-eliminar.php?id=<?= (int)$u['id'] ?>&confirm=yes" 

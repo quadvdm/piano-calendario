@@ -142,12 +142,10 @@ foreach ($horarios as $hrow) {
 }
 
 // CONFIGURACIÓN DE LÍMITE SEMANAL
-$resConfig = $db->query("SELECT valor FROM configuraciones WHERE clave = 'max_reservas_semana' LIMIT 1");
+$resConfig = $db->fetchAll("SELECT valor FROM configuraciones WHERE clave = 'max_reservas_semana' LIMIT 1");
 $max_semanal = 2; // Valor por defecto
 
-
-if (is_array($resConfig) && count($resConfig) > 0) {
-    $fila = $resConfig[0];
-    $max_semanal = (int)($fila['valor'] ?? 2);
+if (!empty($resConfig)) {
+    $max_semanal = (int)($resConfig[0]['valor'] ?? 2);
 }
 ?>

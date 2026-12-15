@@ -51,7 +51,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $targetId = ($id > 0) ? $id : (int)($_POST['usuario_id'] ?? 0);
     $nombre   = trim((string)$_POST['nombre']);
     
-    if ($targetId <= 0) $err = 'Debe seleccionar un usuario.';
+    if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) $err = 'El envío supera el límite de tamaño del servidor. Probá con una foto más liviana.';
+    elseif ($targetId <= 0) $err = 'Debe seleccionar un usuario.';
     elseif ($nombre === '') $err = 'Nombre requerido.';
     else {
         $instrumentos_seleccionados = $_POST['instrumentos_array'] ?? [];
@@ -65,7 +66,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if (isset($_FILES['profesor_foto']) && $_FILES['profesor_foto']['error'] !== UPLOAD_ERR_NO_FILE) {
             $foto = $_FILES['profesor_foto'];
-            if ($foto['error'] !== UPLOAD_ERR_OK) {
+            if ($foto['error'] === UPLOAD_ERR_INI_SIZE || $foto['error'] === UPLOAD_ERR_FORM_SIZE) {
+                $err = 'La foto supera el límite de tamaño permitido por el servidor.';
+            } elseif ($foto['error'] !== UPLOAD_ERR_OK) {
                 $err = 'No se pudo subir la foto.';
             } elseif ($foto['size'] > 5 * 1024 * 1024) {
                 $err = 'La foto supera el límite de 5 MB.';
@@ -108,6 +111,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Forzamos siempre activo
         $siempre_activo = 1; 
 
+        $avatarViejo = '';
+        if ($err === '' && $avatarPath !== null) {
+            $stOld = $conn->prepare("SELECT avatar FROM usuarios WHERE id = ? LIMIT 1");
+            $stOld->bind_param('i', $targetId);
+            $stOld->execute();
+            $avatarViejo = (string)($stOld->get_result()->fetch_assoc()['avatar'] ?? '');
+            $stOld->close();
+        }
+
         if ($err === '') {
             try {
                 $conn->begin_transaction();
@@ -129,7 +141,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         enviarNotificacion($conn, $targetId, $msg_ascenso, 'success', 'mis-reservas.php');
                     }
 
-                    $stU = $conn->prepare("UPDATE usuarios SET rol = ?, nivel = 'Avanzado' WHERE id = ?");
+                    $stU = $conn->prepare("UPDATE usuarios SET rol = ?, nivel = 'avanzado' WHERE id = ?");
                     $stU->bind_param('si', $nuevoRol, $targetId);
                     $stU->execute();
                     $stU->close();
@@ -148,9 +160,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $conn->commit();
-                header('Location: profesores1.php?msg=Cambios guardados con éxito');
+
+                // Borrar la foto anterior (solo archivos locales de uploads/avatars/)
+                if ($avatarPath !== null && $avatarViejo !== '' && strpos($avatarViejo, 'uploads/avatars/') === 0) {
+                    $rutaVieja = dirname(__DIR__) . '/uploads/avatars/' . basename($avatarViejo);
+                    if (is_file($rutaVieja) && !unlink($rutaVieja)) {
+                        error_log('No se pudo eliminar la foto anterior del profesor.');
+                    }
+                }
+
+                header('Location: profesores1.php?msg=' . urlencode('Cambios guardados con éxito'));
                 exit;
-            } catch (Exception $e) {
+            } catch (Throwable $e) {
                 if (isset($conn)) $conn->rollback();
                 if ($avatarPath !== null) {
                     $rutaSubida = dirname(__DIR__) . '/' . $avatarPath;
