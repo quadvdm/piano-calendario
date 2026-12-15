@@ -1,4 +1,10 @@
 REPORTE DE ANÁLISIS DE PROYECTO PHP: ÁNIMA MÚSICA
+
+## Configuración de la base de datos
+
+Configura `DB_HOST`, `DB_USER`, `DB_PASS` y `DB_NAME` en el entorno del servidor.
+No guardes credenciales ni valores de conexión en el repositorio.
+
 ARCHIVOS DE ENTRADA (ENTRY POINTS)
 Estos archivos representan las rutas de acceso principales del sistema
 
