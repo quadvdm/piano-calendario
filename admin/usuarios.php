@@ -4,16 +4,96 @@ date_default_timezone_set('America/Argentina/Buenos_Aires');
 
 require_once __DIR__ . '/auth.php';
 require_admin();
-require_once __DIR__ . '/header.php';
 
 $db   = Database::getInstance();
 $conn = $db->getConnection();
 
 // --- LÓGICA DE PAGINACIÓN Y BÚSQUEDA ---
-$q = trim((string)($_GET['q'] ?? ''));
-$page = max(1, (int)($_GET['p'] ?? 1));
+$q = trim((string)($_GET['q'] ?? $_POST['q'] ?? ''));
+$page = max(1, (int)($_GET['p'] ?? $_POST['p'] ?? 1));
 $limit = 10;
 $offset = ($page - 1) * $limit;
+
+if (empty($_SESSION['usuarios_admin_csrf'])) {
+    $_SESSION['usuarios_admin_csrf'] = bin2hex(random_bytes(32));
+}
+$csrfToken = (string)$_SESSION['usuarios_admin_csrf'];
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'grant_admin') {
+    if (($_SESSION['user_role'] ?? '') !== 'admin') {
+        http_response_code(403);
+        exit('Solo un administrador puede otorgar permisos de administrador.');
+    }
+
+    $postedToken = (string)($_POST['csrf_token'] ?? '');
+    if (!hash_equals($csrfToken, $postedToken)) {
+        http_response_code(403);
+        exit('Solicitud no válida. Recarga la página e inténtalo nuevamente.');
+    }
+
+    $targetId = (int)($_POST['user_id'] ?? 0);
+    $status = 'invalid-user';
+    if ($targetId > 0) {
+        $targetStmt = $conn->prepare("SELECT rol, activo, fecha_eliminacion FROM usuarios WHERE id = ? LIMIT 1");
+        if ($targetStmt) {
+            $targetStmt->bind_param('i', $targetId);
+            $target = null;
+            if ($targetStmt->execute()) {
+                $target = $targetStmt->get_result()->fetch_assoc();
+            } else {
+                error_log('No se pudo consultar el usuario para asignarle rol desde admin/usuarios.php.');
+                $status = 'save-error';
+            }
+            $targetStmt->close();
+
+            if ($status !== 'save-error' && $target && (int)$target['activo'] === 1 && $target['fecha_eliminacion'] === null) {
+                $currentRole = (string)$target['rol'];
+                if ($currentRole === 'admin' || $currentRole === 'admin-profesor') {
+                    $status = 'already-admin';
+                } elseif ($currentRole === 'alumno' || $currentRole === 'profesor') {
+                    $newRole = $currentRole === 'profesor' ? 'admin-profesor' : 'admin';
+                    $updateStmt = $conn->prepare("UPDATE usuarios SET rol = ? WHERE id = ? AND rol = ? AND activo = 1 AND fecha_eliminacion IS NULL");
+                    if ($updateStmt) {
+                        $updateStmt->bind_param('sis', $newRole, $targetId, $currentRole);
+                        if ($updateStmt->execute() && $updateStmt->affected_rows === 1) {
+                            $status = 'admin-granted';
+                        } else {
+                            error_log('No se pudo actualizar el rol del usuario desde admin/usuarios.php.');
+                            $status = 'save-error';
+                        }
+                        $updateStmt->close();
+                    } else {
+                        error_log('No se pudo preparar la actualización del rol desde admin/usuarios.php.');
+                        $status = 'save-error';
+                    }
+                } else {
+                    $status = 'invalid-role';
+                }
+            } elseif ($status !== 'save-error') {
+                $status = 'invalid-user';
+            }
+        } else {
+            error_log('No se pudo preparar la consulta del usuario desde admin/usuarios.php.');
+            $status = 'save-error';
+        }
+    }
+
+    header('Location: usuarios.php?' . http_build_query([
+        'q' => $q,
+        'p' => $page,
+        'status' => $status
+    ]));
+    exit;
+}
+
+$statusMessages = [
+    'admin-granted' => 'Permisos de administrador otorgados correctamente.',
+    'already-admin' => 'Este usuario ya tiene permisos de administrador.',
+    'invalid-user' => 'No se encontró un usuario válido para actualizar.',
+    'invalid-role' => 'El rol de este usuario no permite esta acción.',
+    'save-error' => 'No se pudo actualizar el rol. Revisa el registro del servidor.'
+];
+$status = (string)($_GET['status'] ?? '');
 
 $where = " WHERE 1=1";
 $params = [];
@@ -47,6 +127,8 @@ $finalTypes = $types . 'ii';
 $stmt->bind_param($finalTypes, ...$finalParams);
 $stmt->execute();
 $res = $stmt->get_result();
+
+require_once __DIR__ . '/header.php';
 
 ?>
 <style>
@@ -152,6 +234,12 @@ h1 { font-size: 1.5rem; letter-spacing: -0.5px; font-weight: 800; margin-bottom:
 
 <h1>Gestión de Usuarios</h1>
 
+<?php if (isset($statusMessages[$status])): ?>
+  <p role="status" style="color:<?= $status === 'admin-granted' || $status === 'already-admin' ? '#4ade80' : '#f87171' ?>; font-weight:700;">
+    <?= htmlspecialchars($statusMessages[$status], ENT_QUOTES, 'UTF-8') ?>
+  </p>
+<?php endif; ?>
+
 <form class="toolbar" method="get" action="usuarios.php">
   <input class="input" name="q" placeholder="Buscar por email, nombre o apellido..." value="<?= htmlspecialchars($q) ?>">
   <button class="btn2" type="submit"><i class="fas fa-search"></i> Buscar</button>
@@ -223,6 +311,22 @@ h1 { font-size: 1.5rem; letter-spacing: -0.5px; font-weight: 800; margin-bottom:
                   </a>
               <?php else: ?>
                   <a class="btn2 small" href="usuarios-editar.php?id=<?= (int)$u['id'] ?>">Editar</a>
+                  <?php if (
+                      ($_SESSION['user_role'] ?? '') === 'admin'
+                      && (int)$u['activo'] === 1
+                      && !in_array($rol, ['admin', 'admin-profesor'], true)
+                  ): ?>
+                      <form method="post" action="usuarios.php" style="margin:0;" onsubmit="return confirm('¿Otorgar permisos de administrador a este usuario?');">
+                          <input type="hidden" name="action" value="grant_admin">
+                          <input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+                          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                          <input type="hidden" name="q" value="<?= htmlspecialchars($q, ENT_QUOTES, 'UTF-8') ?>">
+                          <input type="hidden" name="p" value="<?= (int)$page ?>">
+                          <button class="btn2 small" type="submit" style="color:#a5b4fc; border-color:rgba(99,102,241,0.3);">
+                              <?= $rol === 'profesor' ? 'Dar admin + profesor' : 'Hacer admin' ?>
+                          </button>
+                      </form>
+                  <?php endif; ?>
                   <a class="btn2 small btn-danger" href="usuarios-eliminar.php?id=<?= (int)$u['id'] ?>&confirm=yes" 
                      onclick="return confirm('¿Confirmas que deseas eliminar este usuario? Podrás restaurarlo durante los próximos 7 días.')">
                      Eliminar

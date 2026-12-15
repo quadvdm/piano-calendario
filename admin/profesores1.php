@@ -147,14 +147,14 @@ label { display: block; font-weight: 800; font-size: 11px; color: var(--muted); 
 <div class="container-center">
     <div class="card">
         <h2 style="color:var(--accent); margin-top:0; text-align:center; font-size: 1.2rem;"><?= $id > 0 ? 'Editar perfil de profesor' : 'Ascender usuario a profesor' ?></h2>
-        <form method="post" action="profesores1.php<?= $id > 0 ? '?id='.$id : '' ?>">
+        <form method="post" enctype="multipart/form-data" action="profesores1.php<?= $id > 0 ? '?id='.$id : '?new=1' ?>">
             <?php if ($id === 0): ?>
                 <div style="margin-bottom: 20px;">
                     <label>Seleccionar Usuario</label>
                     <select name="usuario_id" class="select-dark" required>
-                        <option value="" disabled selected>-- Buscar usuario para ascender --</option>
+                        <option value="" disabled <?= empty($_POST['usuario_id']) ? 'selected' : '' ?>>-- Buscar usuario para ascender --</option>
                         <?php foreach($candidatos as $can): ?>
-                            <option value="<?= $can['id'] ?>"><?= htmlspecialchars($can['nombre']) ?> (<?= htmlspecialchars($can['email']) ?>)</option>
+                            <option value="<?= $can['id'] ?>" <?= (int)($_POST['usuario_id'] ?? 0) === (int)$can['id'] ? 'selected' : '' ?>><?= htmlspecialchars($can['nombre']) ?> (<?= htmlspecialchars($can['email']) ?>)</option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -182,6 +182,20 @@ label { display: block; font-weight: 800; font-size: 11px; color: var(--muted); 
                 <div><label>Experiencia / Título</label><input class="input" name="experiencia" value="<?= htmlspecialchars($prof['experiencia']) ?>" style="width:100%"></div>
                 <div><label>WhatsApp / Teléfono</label><input class="input" name="telefono" value="<?= htmlspecialchars($prof['telefono']) ?>" style="width:100%"></div>
                 <div style="grid-column: 1 / -1;"><label>Email de contacto público</label><input class="input" name="email" value="<?= htmlspecialchars($prof['email']) ?>" style="width:100%"></div>
+                <div style="grid-column: 1 / -1; display:flex; align-items:center; gap:15px; flex-wrap:wrap;">
+                    <?php
+                    $fotoActual = (string)($prof['avatar'] ?? '');
+                    $fotoSrc = preg_match('~^https?://~i', $fotoActual) ? $fotoActual : '../' . ltrim($fotoActual, '/');
+                    ?>
+                    <?php if (!empty($prof['avatar'])): ?>
+                        <img src="<?= htmlspecialchars($fotoSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto actual de <?= htmlspecialchars($prof['nombre'], ENT_QUOTES, 'UTF-8') ?>" style="width:64px; height:64px; border-radius:50%; object-fit:cover;">
+                    <?php endif; ?>
+                    <div style="flex:1; min-width:220px;">
+                        <label>Foto del profesor</label>
+                        <input class="input" type="file" name="profesor_foto" accept="image/jpeg,image/png,image/webp" style="width:100%">
+                        <div class="text-sub">JPG, PNG o WebP; máximo 5 MB.</div>
+                    </div>
+                </div>
             </div>
             <div style="margin-top:15px">
                 <label>Descripción / Bio para Alumnos</label>

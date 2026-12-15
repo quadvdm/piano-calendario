@@ -61,47 +61,105 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $telefono     = trim((string)$_POST['telefono']);
         $email        = trim((string)$_POST['email']);
         $descripcion  = trim((string)$_POST['descripcion']);
-        
+        $avatarPath = null;
+
+        if (isset($_FILES['profesor_foto']) && $_FILES['profesor_foto']['error'] !== UPLOAD_ERR_NO_FILE) {
+            $foto = $_FILES['profesor_foto'];
+            if ($foto['error'] !== UPLOAD_ERR_OK) {
+                $err = 'No se pudo subir la foto.';
+            } elseif ($foto['size'] > 5 * 1024 * 1024) {
+                $err = 'La foto supera el límite de 5 MB.';
+            } else {
+                $finfo = finfo_open(FILEINFO_MIME_TYPE);
+                $mimeType = $finfo ? finfo_file($finfo, $foto['tmp_name']) : false;
+                if ($finfo) finfo_close($finfo);
+
+                $extensiones = [
+                    'image/jpeg' => 'jpg',
+                    'image/png' => 'png',
+                    'image/webp' => 'webp'
+                ];
+                if (!is_string($mimeType) || !isset($extensiones[$mimeType])) {
+                    $err = 'Formato no válido. Solo se permiten JPG, PNG o WebP.';
+                } else {
+                    $directorio = dirname(__DIR__) . '/uploads/avatars/';
+                    if (!is_dir($directorio) && !mkdir($directorio, 0755, true) && !is_dir($directorio)) {
+                        $err = 'No se pudo preparar el directorio para guardar la foto.';
+                    } else {
+                        try {
+                            $sufijo = bin2hex(random_bytes(8));
+                        } catch (Exception $e) {
+                            $err = 'No se pudo preparar el nombre de la foto.';
+                        }
+                        if ($err === '') {
+                            $nombreArchivo = 'profesor_' . $targetId . '_' . $sufijo . '.' . $extensiones[$mimeType];
+                            $rutaDestino = $directorio . $nombreArchivo;
+                            if (move_uploaded_file($foto['tmp_name'], $rutaDestino)) {
+                                $avatarPath = 'uploads/avatars/' . $nombreArchivo;
+                            } else {
+                                $err = 'No se pudo guardar la foto.';
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Forzamos siempre activo
         $siempre_activo = 1; 
 
-        try {
-            $conn->begin_transaction();
+        if ($err === '') {
+            try {
+                $conn->begin_transaction();
 
-            if ($id > 0) {
-                $st = $conn->prepare("UPDATE profesores SET nombre=?, especialidad=?, experiencia=?, telefono=?, email=?, descripcion=?, activo=? WHERE id=?");
-                $st->bind_param('ssssssii', $nombre, $especialidad, $experiencia, $telefono, $email, $descripcion, $siempre_activo, $id);
-                $st->execute(); 
-                $st->close();
-            } else {
-                // INSERT: Nuevo profesor
-                $resU = $conn->query("SELECT rol FROM usuarios WHERE id = $targetId");
-                $uData = $resU->fetch_assoc();
-                $nuevoRol = (($uData['rol'] ?? 'alumno') === 'admin') ? 'admin-profesor' : 'profesor';
-                // Notificar el ascenso
-                $id_sesion = (int)($_SESSION['user_id'] ?? 0);
-                if ($id_sesion !== $targetId) {
-                    $msg_ascenso = "Se te ha otorgado el rol de " . strtoupper($nuevoRol) . ". Ahora tienes acceso a herramientas de enseñanza.";
-                    enviarNotificacion($conn, $targetId, $msg_ascenso, 'success', 'mis-reservas.php');
+                if ($id > 0) {
+                    $st = $conn->prepare("UPDATE profesores SET nombre=?, especialidad=?, experiencia=?, telefono=?, email=?, descripcion=?, activo=? WHERE id=?");
+                    $st->bind_param('ssssssii', $nombre, $especialidad, $experiencia, $telefono, $email, $descripcion, $siempre_activo, $id);
+                    $st->execute();
+                    $st->close();
+                } else {
+                    // INSERT: Nuevo profesor
+                    $resU = $conn->query("SELECT rol FROM usuarios WHERE id = $targetId");
+                    $uData = $resU->fetch_assoc();
+                    $nuevoRol = (($uData['rol'] ?? 'alumno') === 'admin') ? 'admin-profesor' : 'profesor';
+                    // Notificar el ascenso
+                    $id_sesion = (int)($_SESSION['user_id'] ?? 0);
+                    if ($id_sesion !== $targetId) {
+                        $msg_ascenso = "Se te ha otorgado el rol de " . strtoupper($nuevoRol) . ". Ahora tienes acceso a herramientas de enseñanza.";
+                        enviarNotificacion($conn, $targetId, $msg_ascenso, 'success', 'mis-reservas.php');
+                    }
+
+                    $stU = $conn->prepare("UPDATE usuarios SET rol = ?, nivel = 'Avanzado' WHERE id = ?");
+                    $stU->bind_param('si', $nuevoRol, $targetId);
+                    $stU->execute();
+                    $stU->close();
+
+                    $st = $conn->prepare("INSERT INTO profesores (id, nombre, especialidad, experiencia, telefono, email, descripcion, activo) VALUES (?,?,?,?,?,?,?,?)");
+                    $st->bind_param('issssssi', $targetId, $nombre, $especialidad, $experiencia, $telefono, $email, $descripcion, $siempre_activo);
+                    $st->execute();
+                    $st->close();
                 }
 
-                $stU = $conn->prepare("UPDATE usuarios SET rol = ?, nivel = 'Avanzado' WHERE id = ?");
-                $stU->bind_param('si', $nuevoRol, $targetId);
-                $stU->execute(); 
-                $stU->close();
-                
-                $st = $conn->prepare("INSERT INTO profesores (id, nombre, especialidad, experiencia, telefono, email, descripcion, activo) VALUES (?,?,?,?,?,?,?,?)");
-                $st->bind_param('issssssi', $targetId, $nombre, $especialidad, $experiencia, $telefono, $email, $descripcion, $siempre_activo);
-                $st->execute(); 
-                $st->close();
-            }
+                if ($avatarPath !== null) {
+                    $stAvatar = $conn->prepare("UPDATE usuarios SET avatar = ? WHERE id = ?");
+                    $stAvatar->bind_param('si', $avatarPath, $targetId);
+                    $stAvatar->execute();
+                    $stAvatar->close();
+                }
 
-            $conn->commit();
-            header('Location: profesores1.php?msg=Cambios guardados con éxito');
-            exit;
-        } catch (Exception $e) {
-            if (isset($conn)) $conn->rollback();
-            $err = $e->getMessage();
+                $conn->commit();
+                header('Location: profesores1.php?msg=Cambios guardados con éxito');
+                exit;
+            } catch (Exception $e) {
+                if (isset($conn)) $conn->rollback();
+                if ($avatarPath !== null) {
+                    $rutaSubida = dirname(__DIR__) . '/' . $avatarPath;
+                    if (is_file($rutaSubida) && !unlink($rutaSubida)) {
+                        error_log('No se pudo eliminar una foto de profesor subida sin guardar.');
+                    }
+                }
+                $err = $e->getMessage();
+            }
         }
     }
 }
@@ -117,12 +175,20 @@ if ($id === 0) {
 }
 
 if ($id > 0) {
-    $st = $conn->prepare("SELECT * FROM profesores WHERE id=? LIMIT 1");
+    $st = $conn->prepare("SELECT p.*, u.avatar FROM profesores p LEFT JOIN usuarios u ON u.id = p.id WHERE p.id=? LIMIT 1");
     $st->bind_param('i', $id);
     $st->execute();
     $row = $st->get_result()->fetch_assoc();
     if ($row) $prof = array_merge($prof, $row);
     $st->close();
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $err !== '') {
+    foreach (['nombre', 'experiencia', 'telefono', 'email', 'descripcion'] as $campo) {
+        $prof[$campo] = (string)($_POST[$campo] ?? $prof[$campo]);
+    }
+    $instrumentos = $_POST['instrumentos_array'] ?? [];
+    $prof['especialidad'] = implode(', ', array_map('strval', $instrumentos));
 }
 
 // --- LÓGICA DE BÚSQUEDA Y PAGINACIÓN ---

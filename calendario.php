@@ -184,6 +184,14 @@ if ($mensaje):
         transition: 0.3s ease;
     }
     .slot-row:hover { background: rgba(255, 255, 255, 0.08); border-color: rgba(139, 92, 246, 0.4); }
+    .profesor-slot { display: flex; align-items: center; gap: 8px; }
+    .profesor-avatar-mini {
+        width: 32px; height: 32px; flex: 0 0 32px; border-radius: 50%;
+        display: flex; align-items: center; justify-content: center;
+        overflow: hidden; position: relative; background: var(--gradient-primary);
+        color: #fff; font-size: 13px; font-weight: 800;
+    }
+    .profesor-avatar-mini img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
     @media only screen and (max-width: 768px) {
         .full-container { min-height: 100vh; }
@@ -350,20 +358,19 @@ if ($mensaje):
 </div>
 
 <script>
-const datosHorarios = <?= json_encode($horariosView) ?>;
+const datosHorarios = <?= json_encode($horariosView, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 const currentUserId = <?= (int)$user_id ?>; 
 const maxSemanal = <?= (int)$max_semanal ?>;
-const btnHtml = esMiClase 
-    ? `<span style="font-size:10px; color:var(--accent); font-weight:800; text-transform:uppercase; margin-right:10px;">Tu horario</span>` 
-    : `<form action="procesar.php" method="POST" style="margin:0;">
-            <input type="hidden" name="accion" value="reservar">
-            <input type="hidden" name="horario_id" value="${h.id}">
-            <input type="hidden" name="fecha_seleccionada" value="${fecha}">
-            <input type="hidden" name="tipo_turno_elegido" value="${h.tipo}">
-            <input type="hidden" name="from" value="calendario.php">
-            <button type="submit" style="background:var(--accent); color:#fff; border:none; padding:8px 18px; border-radius:10px; font-weight:bold; cursor:pointer;" 
-            onclick="return confirmarReservaConLimite()">Reservar</button>
-       </form>`;
+
+function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#039;'
+    })[char]);
+}
 
 function openDay(c) { 
     if(c.classList.contains('past') || c.classList.contains('disabled')) return; 
@@ -398,23 +405,28 @@ function openDay(c) {
                     ? `<span style="font-size:10px; color:var(--accent); font-weight:800; text-transform:uppercase; margin-right:10px;">Tu horario</span>` 
                     : `<form action="procesar.php" method="POST" style="margin:0;">
                             <input type="hidden" name="accion" value="reservar">
-                            <input type="hidden" name="horario_id" value="${h.id}">
-                            <input type="hidden" name="fecha_seleccionada" value="${fecha}">
-                            <input type="hidden" name="tipo_turno_elegido" value="${h.tipo}">
+                            <input type="hidden" name="horario_id" value="${Number(h.id)}">
+                            <input type="hidden" name="fecha_seleccionada" value="${escapeHtml(fecha)}">
+                            <input type="hidden" name="tipo_turno_elegido" value="${escapeHtml(h.tipo)}">
                             <input type="hidden" name="from" value="calendario.php">
                             <button type="submit" style="background:var(--accent); color:#fff; border:none; padding:8px 18px; border-radius:10px; font-weight:bold; cursor:pointer;" onclick="return confirm('¿Reservar turno?')">Reservar</button>
                        </form>`;
+                const avatarMarkup = prof.avatar
+                    ? `<img src="${escapeHtml(prof.avatar)}" alt="" onerror="this.style.display='none'">`
+                    : '';
+                const initial = escapeHtml((String(prof.nombre || 'P').trim().charAt(0) || 'P').toUpperCase());
 
                 content.innerHTML += `
                     <div class="slot-row">
                         <div>
-                            <strong style="font-size:1.15rem; color:#fff;">${h.hora} hs</strong>
-                            <div style="font-size:0.8rem; color:#94a3b8; margin-top:4px; font-weight:600;">
-                                ${inst.toUpperCase()} - Prof. ${prof.nombre}
+                            <strong style="font-size:1.15rem; color:#fff;">${escapeHtml(h.hora)} hs</strong>
+                            <div class="profesor-slot" style="font-size:0.8rem; color:#94a3b8; margin-top:4px; font-weight:600;">
+                                <span class="profesor-avatar-mini">${avatarMarkup}<span>${initial}</span></span>
+                                <span>${escapeHtml(inst.toUpperCase())} - Prof. ${escapeHtml(prof.nombre)}</span>
                             </div>
                             <div style="margin-top:6px; display:flex; gap:8px; align-items:center;">
                                 ${tipoTag}
-                                <span style="font-size:11px; color:#94a3b8;"><i class="fas fa-video"></i> ${h.modalidad || 'Presencial'}</span>
+                                <span style="font-size:11px; color:#94a3b8;"><i class="fas fa-video"></i> ${escapeHtml(h.modalidad || 'Presencial')}</span>
                             </div>
                         </div>
                         <div>${btnHtml}</div>

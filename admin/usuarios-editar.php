@@ -118,7 +118,7 @@ $currentRole = $u['rol'];
     </div>
     
     <p style="font-size: 11px; color: #64748b; margin-top: 20px; text-align: center; max-width: 400px;">
-        * Para cambiar el rol de un usuario a Profesor, utiliza el módulo de <a href="profesores1.php" style="color: #8b5cf6;">Profesores</a>. 
-        Los roles de Administrador se gestionan directamente por base de datos por seguridad.
+        * Para otorgar permisos de administrador, utiliza <a href="usuarios.php" style="color: #8b5cf6;">Gestión de Usuarios</a>.
+        Para asignar el rol de Profesor, utiliza el módulo de <a href="profesores1.php" style="color: #8b5cf6;">Profesores</a>.
     </p>
 </div>

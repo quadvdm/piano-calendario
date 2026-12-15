@@ -6,6 +6,7 @@ config/database.php
 # Archivos generados y temporales
 admin/backups/*.html
 uploads/avatars/*
+/documentos/
 
 # Archivos de sistema
 .DS_Store

@@ -57,10 +57,11 @@ foreach($resI as $inst) {
 // HORARIOS
 $horarios = $db->fetchAll("
   SELECT h.id, h.dia_semana, TIME_FORMAT(h.hora,'%H:%i') AS hora, h.sala, h.capacidad,
-         p.id AS prof_id, p.nombre AS profesor, h.instrumento,
+         p.id AS prof_id, p.nombre AS profesor, u.avatar AS profesor_avatar, h.instrumento,
          h.tipo_turno, h.fecha_especifica, h.modalidad
   FROM horarios h
   LEFT JOIN profesores p ON p.id = h.profesor_id
+  LEFT JOIN usuarios u ON u.id = p.id
   WHERE h.activo=1
   ORDER BY p.nombre, h.hora
 ");
@@ -125,6 +126,7 @@ foreach ($horarios as $hrow) {
         if (!isset($horariosView[$f][$instrumento][$prof_id])) {
             $horariosView[$f][$instrumento][$prof_id] = [
                 'nombre' => (string)$hrow['profesor'],
+                'avatar' => (string)($hrow['profesor_avatar'] ?? ''),
                 'horarios' => []
             ];
         }
