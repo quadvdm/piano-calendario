@@ -1,5 +1,15 @@
 <?php 
 require_once 'calendario_logic.php';
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calendario - Anima Music</title>
+</head>
+<body>
+<?php
 include_once 'navbar.php'; 
 $mensaje = $_SESSION['msg_calendario'] ?? null;
 unset($_SESSION['msg_calendario']);
@@ -19,7 +29,6 @@ if ($mensaje):
     </script>
 <?php endif; ?>
 
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 
 <style>
     :root {
@@ -134,11 +143,15 @@ if ($mensaje):
         backdrop-filter: blur(10px);
     }
     
-    .day-card:hover:not(.disabled):not(.past) {
-        transform: translateY(-5px);
-        border-color: rgba(139, 92, 246, 0.5);
-        box-shadow: 0 10px 20px rgba(0,0,0,0.3);
+    @media (hover: hover) {
+        .day-card:hover:not(.disabled):not(.past) {
+            transform: translateY(-5px);
+            border-color: rgba(139, 92, 246, 0.5);
+            box-shadow: 0 10px 20px rgba(0,0,0,0.3);
+        }
     }
+    .day-card.day-empty { opacity: 0; pointer-events: none; }
+    .week-label .wl-short, .day-dot { display: none; }
 
     .day-card.disabled { opacity: 0.15; pointer-events: none; filter: grayscale(1); transform: scale(0.95); }
     .day-card.highlight { 
@@ -194,17 +207,56 @@ if ($mensaje):
     .profesor-avatar-mini img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
     @media only screen and (max-width: 768px) {
-        .full-container { min-height: 100vh; }
-        .week-days { display: none !important; }
-        .cal-grid { 
-            grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)) !important; 
-            gap: 10px !important;
+        .full-container { min-height: 100vh; padding: 12px 10px; }
+
+        /* Cabecera: navegación de mes a todo el ancho, filtros en una fila deslizable */
+        .cal-header { padding: 12px; border-radius: 18px; margin-bottom: 16px; gap: 12px; }
+        .cal-nav { width: 100%; justify-content: space-between; gap: 8px !important; }
+        .cal-nav .filter-btn { padding: 10px 14px; font-size: 18px; line-height: 1; }
+        .cal-nav .nav-txt { display: none; }
+        .cal-header h1 { font-size: 20px !important; }
+        .cal-filters { width: 100%; flex-wrap: nowrap !important; overflow-x: auto; padding-bottom: 4px;
+                       -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+        .cal-filters::-webkit-scrollbar { display: none; }
+        .cal-filters .filter-btn { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; }
+
+        /* Calendario real de 7 columnas, compacto */
+        .week-days { gap: 4px; margin-bottom: 6px; }
+        .week-label { font-size: 12px; text-shadow: none; color: var(--muted); }
+        .week-label .wl-long { display: none; }
+        .week-label .wl-short { display: inline; }
+        .week-days, .cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+        .cal-grid { gap: 4px; }
+        .day-card {
+            box-sizing: border-box; min-width: 0;
+            height: auto; aspect-ratio: 1 / 1.1; padding: 4px; border-radius: 10px;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            backdrop-filter: none;
         }
-        .day-num { font-size: 1.5rem !important; }
-        .cal-header h1 { font-size: 18px !important; }
+        .day-card.disabled { transform: none; opacity: 0.25; }
+        .day-num { font-size: 1rem; }
+        .day-card .status-msg { display: none; }
+        .day-dot { display: block; width: 6px; height: 6px; border-radius: 50%; margin-top: 4px; background: #4ade80;
+                   box-shadow: 0 0 6px rgba(74, 222, 128, 0.8); }
+        .day-card.highlight { border-width: 1px; }
+        .day-card.disabled .day-dot { display: none; }
+
+        .cal-legend { display: flex !important; }
         .cal-footer { padding: 40px 20px; }
         .musical-quote { font-size: 16px; }
+
+        /* Modal tipo "hoja" desde abajo */
+        .modal-overlay { align-items: flex-end; padding: 0; }
+        .modal-card { max-width: none; border-radius: 22px 22px 0 0; padding: 20px 16px; max-height: 88vh; }
+        .slot-row { flex-wrap: wrap; gap: 12px; padding: 14px; }
+        .slot-row > div:last-child { width: 100%; }
+        .slot-row form button { width: 100%; padding: 12px !important; font-size: 15px; }
+
+        #temp-msg { left: 10px; right: 10px !important; top: 10px !important; text-align: center; }
     }
+    .cal-legend { display: none; gap: 14px; justify-content: center; font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+    .cal-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .cal-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
     .btn-crear-reserva {
         background: var(--gradient-primary);
@@ -244,8 +296,8 @@ if ($mensaje):
 
 <div class="full-container">
   <header class="cal-header">
-    <div style="display:flex; align-items:center; gap:15px;">
-        <a href="?mes=<?= $prevMonth->format('m') ?>&anio=<?= $prevMonth->format('Y') ?>" class="filter-btn">« Anterior</a>
+    <div class="cal-nav" style="display:flex; align-items:center; gap:15px;">
+        <a href="?mes=<?= $prevMonth->format('m') ?>&anio=<?= $prevMonth->format('Y') ?>" class="filter-btn" aria-label="Mes anterior">«<span class="nav-txt"> Anterior</span></a>
         
         <div style="text-align: center;">
             <h1 style="margin:0; font-size: 24px; font-weight: 900;">
@@ -259,34 +311,34 @@ if ($mensaje):
             <?php endif; ?>
         </div>
         
-        <a href="?mes=<?= $nextMonth->format('m') ?>&anio=<?= $nextMonth->format('Y') ?>" class="filter-btn">Siguiente »</a>
+        <a href="?mes=<?= $nextMonth->format('m') ?>&anio=<?= $nextMonth->format('Y') ?>" class="filter-btn" aria-label="Mes siguiente"><span class="nav-txt">Siguiente </span>»</a>
     </div>
 
-    <div style="display:flex; gap:10px; flex-wrap: wrap; align-items: center;">
+    <div class="cal-filters" style="display:flex; gap:10px; flex-wrap: wrap; align-items: center;">
     <button class="filter-btn active" id="btn-all" onclick="filterType('all', this)">Todos</button>
     <?php foreach($todosLosInstrumentos as $inst): ?>
         <button class="filter-btn" onclick="filterType('<?= strtolower(h($inst)) ?>', this)"><?= h($inst) ?></button>
     <?php endforeach; ?>
 
+</div>
     <?php if (in_array($_SESSION['user_rol'], ['profesor', 'admin-profesor'])): ?>
     <a href="crear-reserva.php" class="btn-crear-reserva">
         <i class="fas fa-plus"></i> Crear o Eliminar Horario
     </a>
-<?php endif; ?>
-</div>
+    <?php endif; ?>
     
 </header>
 <div class="particles"><div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div></div>
   <div class="week-days">
     <?php foreach(['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'] as $l): ?> 
-        <div class="week-label"><?= $l ?></div> 
+        <div class="week-label"><span class="wl-long"><?= $l ?></span><span class="wl-short"><?= ['Domingo'=>'D','Lunes'=>'L','Martes'=>'M','Miércoles'=>'M','Jueves'=>'J','Viernes'=>'V','Sábado'=>'S'][$l] ?></span></div> 
     <?php endforeach; ?>
   </div>
 
   <div class="cal-grid">
     <?php 
     $primerDiaMesW = (int)$currentView->format('w');
-    for ($x = 0; $x < $primerDiaMesW; $x++) echo '<div class="day-card" style="opacity:0; pointer-events:none;"></div>';
+    for ($x = 0; $x < $primerDiaMesW; $x++) echo '<div class="day-card day-empty" aria-hidden="true"></div>';
 
     for ($d = 1; $d <= $diasEnMes; $d++): 
         $fechaStr = $currentView->format('Y-m-') . str_pad((string)$d, 2, '0', STR_PAD_LEFT);
@@ -316,6 +368,7 @@ if ($mensaje):
          <?= !$estaDeshabilitado ? 'onclick="openDay(this)"' : '' ?>>
         
         <div class="day-num"><?= $d ?></div>
+        <?php if(!$estaDeshabilitado): ?><span class="day-dot"></span><?php endif; ?>
         
         <?php if(!$esPasado): ?>
             <div class="status-msg <?= empty($instrumentosReales) ? 'status-none' : 'status-available' ?>">
@@ -337,6 +390,10 @@ if ($mensaje):
 
       </div>
     <?php endfor; ?>
+  </div>
+  <div class="cal-legend">
+      <span><i style="background:#4ade80"></i> Con turnos libres</span>
+      <span><i style="background:rgba(255,255,255,0.25)"></i> Sin cupos / pasado</span>
   </div>
 
   <footer class="cal-footer">
@@ -451,10 +508,10 @@ function cerrarModalDia(e) {
 
 // Filtro superior original intacto
 function filterType(instrumento, btn) {
-    document.querySelectorAll('.filter-btn').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.cal-filters .filter-btn').forEach(x => x.classList.remove('active'));
     btn.classList.add('active');
 
-    document.querySelectorAll('.day-card').forEach(card => {
+    document.querySelectorAll('.day-card:not(.day-empty)').forEach(card => {
         if (card.dataset.disponible === '0') {
             card.classList.add('disabled');
             card.removeAttribute('onclick');
@@ -486,3 +543,5 @@ function confirmarReservaConLimite() {
     return confirm("¿Deseas reservar este turno?\n\nRecuerda que tienes un límite de " + maxSemanal + " reservas por semana.");
 }
 </script>
+</body>
+</html>
