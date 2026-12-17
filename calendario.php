@@ -101,6 +101,14 @@ if ($mensaje):
         transition: all 0.3s ease; 
         text-transform: capitalize; 
     }
+    a.filter-btn { text-decoration: none; }
+    .cal-top { width: 100%; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px; }
+    .cal-filters {
+        width: 100%; display: grid; gap: 10px;
+        grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+        padding-top: 15px; border-top: 1px solid var(--glass-border);
+    }
+    .cal-filters .filter-btn { width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .filter-btn:hover {
         background: rgba(139, 92, 246, 0.15);
     }
@@ -215,10 +223,9 @@ if ($mensaje):
         .cal-nav .filter-btn { padding: 10px 14px; font-size: 18px; line-height: 1; }
         .cal-nav .nav-txt { display: none; }
         .cal-header h1 { font-size: 20px !important; }
-        .cal-filters { width: 100%; flex-wrap: nowrap !important; overflow-x: auto; padding-bottom: 4px;
-                       -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-        .cal-filters::-webkit-scrollbar { display: none; }
-        .cal-filters .filter-btn { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; }
+        .cal-top { gap: 12px; }
+        .cal-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-top: 12px; }
+        .cal-filters .filter-btn { padding: 9px 6px; font-size: 13px; border-radius: 10px; }
 
         /* Calendario real de 7 columnas, compacto */
         .week-days { gap: 4px; margin-bottom: 6px; }
@@ -296,6 +303,7 @@ if ($mensaje):
 
 <div class="full-container">
   <header class="cal-header">
+   <div class="cal-top">
     <div class="cal-nav" style="display:flex; align-items:center; gap:15px;">
         <a href="?mes=<?= $prevMonth->format('m') ?>&anio=<?= $prevMonth->format('Y') ?>" class="filter-btn" aria-label="Mes anterior">«<span class="nav-txt"> Anterior</span></a>
         
@@ -314,19 +322,20 @@ if ($mensaje):
         <a href="?mes=<?= $nextMonth->format('m') ?>&anio=<?= $nextMonth->format('Y') ?>" class="filter-btn" aria-label="Mes siguiente"><span class="nav-txt">Siguiente </span>»</a>
     </div>
 
-    <div class="cal-filters" style="display:flex; gap:10px; flex-wrap: wrap; align-items: center;">
+    <?php if (in_array($_SESSION['user_rol'], ['profesor', 'admin-profesor'])): ?>
+    <a href="crear-reserva.php" class="btn-crear-reserva">
+        <i class="fas fa-plus"></i> Crear o Eliminar Horario
+    </a>
+    <?php endif; ?>
+   </div>
+
+    <div class="cal-filters" role="group" aria-label="Filtrar por instrumento">
     <button class="filter-btn active" id="btn-all" onclick="filterType('all', this)">Todos</button>
     <?php foreach($todosLosInstrumentos as $inst): ?>
         <button class="filter-btn" onclick="filterType('<?= strtolower(h($inst)) ?>', this)"><?= h($inst) ?></button>
     <?php endforeach; ?>
 
 </div>
-    <?php if (in_array($_SESSION['user_rol'], ['profesor', 'admin-profesor'])): ?>
-    <a href="crear-reserva.php" class="btn-crear-reserva">
-        <i class="fas fa-plus"></i> Crear o Eliminar Horario
-    </a>
-    <?php endif; ?>
-    
 </header>
 <div class="particles"><div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div></div>
   <div class="week-days">
