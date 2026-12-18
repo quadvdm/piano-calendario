@@ -4,13 +4,16 @@ declare(strict_types=1);
 date_default_timezone_set('America/Argentina/Buenos_Aires');
 
 // 1. SEGURIDAD
-$es_cron = (isset($_GET['token']) && $_GET['token'] === 'anima_seguro_2026') || php_sapi_name() === 'cli';
+// El token del cron vive en config/credenciales.php (BACKUP_TOKEN), nunca en git.
+require_once dirname(__DIR__) . '/config/database.php';
+$token_cron = defined('BACKUP_TOKEN') ? (string)BACKUP_TOKEN : '';
+$es_cron = php_sapi_name() === 'cli'
+    || ($token_cron !== '' && is_string($_GET['token'] ?? null) && hash_equals($token_cron, $_GET['token']));
 if (!$es_cron) {
     require_once __DIR__ . '/auth.php';
     require_admin();
 }
 
-require_once dirname(__DIR__) . '/config/database.php';
 $db = Database::getInstance();
 $conn = $db->getConnection();
 
@@ -123,7 +126,7 @@ if (!$es_cron) {
     echo "<div style='font-family: Arial; padding: 40px; text-align: center;'>";
     echo "<h2 style='color: #8b5cf6;'>¡Backup Generado Exitosamente!</h2>";
     echo "<p>El reporte incluye duración y modalidad de cada turno.</p>";
-    echo "<a href='backups/{$archivo_nombre}' target='_blank' style='display:inline-block; padding: 12px 25px; background: #8b5cf6; color: #fff; text-decoration: none; border-radius: 10px; font-weight: bold;'>Ver Reporte Completo</a>";
+    echo "<a href='ver-backup.php?archivo=" . rawurlencode($archivo_nombre) . "' target='_blank' style='display:inline-block; padding: 12px 25px; background: #8b5cf6; color: #fff; text-decoration: none; border-radius: 10px; font-weight: bold;'>Ver Reporte Completo</a>";
     echo "</div>";
 }
 ?>

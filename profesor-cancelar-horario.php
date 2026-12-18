@@ -18,6 +18,7 @@ if ($userRol !== 'profesor' && $userRol !== 'admin-profesor') {
     exit;
 }
 
+exigir_mismo_origen(); // Seguridad: solo desde el propio sitio
 $id_horario = (int)($_GET['id'] ?? 0);
 
 if ($id_horario <= 0) {

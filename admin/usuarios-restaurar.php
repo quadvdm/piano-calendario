@@ -6,6 +6,7 @@ date_default_timezone_set('America/Argentina/Buenos_Aires');
 require_once dirname(__DIR__) . '/config/database.php';
 require_once __DIR__ . '/auth.php';
 require_admin();
+exigir_mismo_origen(); // Seguridad: solo desde el propio sitio
 
 $db = Database::getInstance();
 $conn = $db->getConnection();

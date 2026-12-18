@@ -9,6 +9,48 @@ if (is_file($__credenciales)) {
 }
 unset($__credenciales);
 
+// ---------------------------------------------------------------
+// Seguridad: protección contra pedidos falsificados desde otros sitios (CSRF)
+// Usa las cabeceras que envía el navegador (Sec-Fetch-Site / Origin / Referer):
+// los pedidos que vienen de páginas de este mismo sitio pasan sin cambios.
+// ---------------------------------------------------------------
+if (!function_exists('pedido_de_otro_sitio')) {
+    function host_actual(): string {
+        return strtolower(preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? '')));
+    }
+    function mismo_host(string $url): bool {
+        $h = strtolower((string)parse_url($url, PHP_URL_HOST));
+        return $h !== '' && $h === host_actual();
+    }
+    /** true si el navegador indica que el pedido viene de OTRO sitio web. */
+    function pedido_de_otro_sitio(): bool {
+        $sitio = strtolower((string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? ''));
+        if ($sitio !== '') return $sitio === 'cross-site';
+        $origen = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
+        if ($origen !== '' && $origen !== 'null') return !mismo_host($origen);
+        $ref = (string)($_SERVER['HTTP_REFERER'] ?? '');
+        if ($ref !== '') return !mismo_host($ref);
+        return false;
+    }
+    /** Para acciones por enlace (borrar, restaurar, trasladar...): exige que vengan del propio sitio. */
+    function exigir_mismo_origen(): void {
+        $sitio = strtolower((string)($_SERVER['HTTP_SEC_FETCH_SITE'] ?? ''));
+        $ok = $sitio !== ''
+            ? in_array($sitio, ['same-origin', 'same-site', 'none'], true)
+            : mismo_host((string)($_SERVER['HTTP_REFERER'] ?? ''));
+        if (!$ok) {
+            http_response_code(403);
+            header('Content-Type: text/html; charset=UTF-8');
+            exit('<p style="font-family:Arial;padding:30px">Por seguridad, esta acción solo puede hacerse desde el panel del sitio. <a href="javascript:history.back()">Volver</a></p>');
+        }
+    }
+}
+// Todo formulario POST que llegue desde otro sitio se rechaza.
+if (PHP_SAPI !== 'cli' && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && pedido_de_otro_sitio()) {
+    http_response_code(403);
+    exit('Solicitud rechazada por seguridad.');
+}
+
 // Seguridad: cookie de sesión no accesible desde JavaScript, solo por HTTPS y sin envío entre sitios
 if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
     ini_set('session.cookie_httponly', '1');

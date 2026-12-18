@@ -3,6 +3,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/auth.php';
 require_admin();
+exigir_mismo_origen(); // Seguridad: solo desde el propio sitio
 
 $db = Database::getInstance();
 $conn = $db->getConnection();

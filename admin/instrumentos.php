@@ -144,6 +144,7 @@ if (isset($_POST['nuevo_instrumento'])) {
 }
 
 if (isset($_GET['delete'])) {
+    exigir_mismo_origen(); // Seguridad: solo desde el propio sitio
     $nombre_del = $_GET['delete'];
     $db->query("DELETE FROM instrumentos WHERE nombre = ?", [$nombre_del]);
     header("Location: instrumentos.php?msg=" . urlencode('Instrumento eliminado'));

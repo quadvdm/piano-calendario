@@ -1,0 +1,4 @@
+# Seguridad: los backups tienen datos de alumnos. Solo se ven por admin/ver-backup.php
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>

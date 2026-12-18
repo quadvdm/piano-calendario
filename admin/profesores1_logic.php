@@ -14,6 +14,7 @@ $err = $_GET['error'] ?? '';
 
 // --- ACCIÓN: ELIMINAR ---
 if (isset($_GET['action']) && $_GET['action'] === 'delete') {
+    exigir_mismo_origen(); // Seguridad: solo desde el propio sitio
     $profId = (int)($_GET['id'] ?? 0);
     if ($profId > 0 && isset($_GET['confirm']) && $_GET['confirm'] === 'yes') {
         try {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/config/database.php';
 require_once __DIR__ . '/auth.php';
 require_admin(); // Seguridad: solo administradores pueden borrar
+exigir_mismo_origen();
 
 $db = Database::getInstance();
 
