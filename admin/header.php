@@ -254,6 +254,11 @@ body {
             <span class="notif-badge pulse-notif"></span>
         <?php endif; ?>
     </a>
+
+    <a href="backup-completo.php" title="Descarga a tu PC la base de datos y todos los archivos del sitio"
+       onclick="return confirm('Se va a descargar un .zip con la base de datos y todos los archivos del sitio. Puede tardar unos segundos. ¿Continuar?');">
+        <i class="fas fa-download"></i> Backup completo
+    </a>
 </nav>
 
 <main class="main-content">
