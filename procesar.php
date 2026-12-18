@@ -14,6 +14,12 @@ $conn = $db->getConnection();
 $accion = $_POST['accion'] ?? 'reservar';
 $redirect = $_POST['from'] ?? 'index.php';
 
+// Seguridad: solo se redirige a páginas propias del sitio (ej. "calendario.php")
+function origen_seguro($valor): string {
+    $valor = (string)$valor;
+    return preg_match('/^[a-zA-Z0-9_\-]+\.php(\?[a-zA-Z0-9_=&%\-\.]*)?$/', $valor) ? $valor : 'index.php';
+}
+
 try {
     switch ($accion) {
         case 'reservar':
@@ -72,7 +78,7 @@ try {
         $_SESSION['mensaje_exito'] = "Operación exitosa.";
     }
 
-    header("Location: $origen");
+    header("Location: " . origen_seguro($origen));
     exit;
 
 } catch (Exception $e) {
@@ -89,6 +95,6 @@ try {
         $_SESSION['mensaje_error'] = $msg_error;
     }
 
-    header("Location: " . $origen);
+    header("Location: " . origen_seguro($origen));
     exit;
 }

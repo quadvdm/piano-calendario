@@ -470,8 +470,8 @@ h1, h2, h3, h4, h5, h6, p, span, div, b, strong, i {
                 </div>
             </div>
 
-            <?php if($msg): ?> <div class="alert alert-success"><i class="fas fa-check-circle"></i> <?= $msg ?></div> <?php endif; ?>
-            <?php if($err): ?> <div class="alert alert-error"><i class="fas fa-exclamation-circle"></i> <?= $err ?></div> <?php endif; ?>
+            <?php if($msg): ?> <div class="alert alert-success"><i class="fas fa-check-circle"></i> <?= htmlspecialchars((string)$msg, ENT_QUOTES, 'UTF-8') ?></div> <?php endif; ?>
+            <?php if($err): ?> <div class="alert alert-error"><i class="fas fa-exclamation-circle"></i> <?= htmlspecialchars((string)$err, ENT_QUOTES, 'UTF-8') ?></div> <?php endif; ?>
 
             <form method="POST" class="form-grid" id="formCrearReserva">
                 <div>

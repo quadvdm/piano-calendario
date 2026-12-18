@@ -10,7 +10,11 @@ if (!isset($db)) {
 $conn = $db->getConnection();
 
 $horario_id = (int)($_POST['horario_id'] ?? 0);
-$fecha_inicio = $_POST['fecha_seleccionada'] ?? date('Y-m-d');
+$fecha_inicio = (string)($_POST['fecha_seleccionada'] ?? date('Y-m-d'));
+// Seguridad: solo se acepta una fecha real con formato AAAA-MM-DD
+if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $fecha_inicio, $mf) || !checkdate((int)$mf[2], (int)$mf[3], (int)$mf[1])) {
+    throw new Exception("Fecha inválida.");
+}
 $user_id = (int)($_SESSION['user_id'] ?? 0);
 $user_rol_actual = strtolower($_SESSION['user_rol'] ?? 'alumno');
 
@@ -106,10 +110,13 @@ $res_sol = $st_sol->get_result();
     if ($checkSus) {
         $sus_id = (int)$checkSus[0]['id'];
         if ((int)$checkSus[0]['activo'] === 0) $es_nueva_activacion = true;
-        $conn->query("UPDATE suscripciones SET activo = 1, fecha_inicio = '$fecha_inicio', fecha_fin = NULL WHERE id = $sus_id");
+        $db->query("UPDATE suscripciones SET activo = 1, fecha_inicio = ?, fecha_fin = NULL WHERE id = ?", [$fecha_inicio, $sus_id]);
     } else {
-        $conn->query("INSERT INTO suscripciones (usuario_id, horario_id, fecha_inicio, activo) VALUES ($user_id, $horario_id, '$fecha_inicio', 1)");
-        $sus_id = (int)$conn->insert_id;
+        $stIns = $conn->prepare("INSERT INTO suscripciones (usuario_id, horario_id, fecha_inicio, activo) VALUES (?, ?, ?, 1)");
+        $stIns->bind_param('iis', $user_id, $horario_id, $fecha_inicio);
+        $stIns->execute();
+        $sus_id = (int)$stIns->insert_id;
+        $stIns->close();
         $es_nueva_activacion = true;
     }
 

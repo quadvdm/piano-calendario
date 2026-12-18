@@ -141,6 +141,8 @@ try {
 
         $datos_usuario = upsert_usuario($db, $user);
 
+        // Seguridad: nueva ID de sesión al iniciar sesión (evita fijación de sesión)
+        session_regenerate_id(true);
         $_SESSION['logged_in']   = true;
         $_SESSION['user_id']     = $datos_usuario['id'];
         $_SESSION['user_rol']    = $datos_usuario['rol']; // Para que funcione el Administrador

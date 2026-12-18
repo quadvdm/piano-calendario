@@ -9,6 +9,16 @@ if (is_file($__credenciales)) {
 }
 unset($__credenciales);
 
+// Seguridad: cookie de sesión no accesible desde JavaScript, solo por HTTPS y sin envío entre sitios
+if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
+    ini_set('session.cookie_httponly', '1');
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.cookie_samesite', 'Lax');
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+        ini_set('session.cookie_secure', '1');
+    }
+}
+
 if (!defined('DB_HOST')) define('DB_HOST', getenv('DB_HOST'));
 if (!defined('DB_USER')) define('DB_USER', getenv('DB_USER'));
 if (!defined('DB_PASS')) define('DB_PASS', getenv('DB_PASS'));

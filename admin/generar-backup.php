@@ -17,7 +17,7 @@ $conn = $db->getConnection();
 $email_destino = "anima.flautarpa@gmail.com"; 
 
 $backup_dir = __DIR__ . '/backups';
-if (!is_dir($backup_dir)) { mkdir($backup_dir, 0777, true); }
+if (!is_dir($backup_dir)) { mkdir($backup_dir, 0755, true); }
 
 $fecha_hoy = date('Y-m-d');
 $archivo_nombre = "emergencia_{$fecha_hoy}.html";

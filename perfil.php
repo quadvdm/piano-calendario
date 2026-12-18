@@ -38,18 +38,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['actualizar_perfil']))
         $mime_type = finfo_file($finfo, $_FILES['avatar']['tmp_name']);
         finfo_close($finfo);
         
-        $permitidos = ['image/jpeg', 'image/png', 'image/webp'];
-        if (!in_array($mime_type, $permitidos)) {
+        // La extensión se decide por el tipo real del archivo, nunca por el nombre que envía el usuario
+        $permitidos = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+        if (!isset($permitidos[$mime_type])) {
             header("Location: perfil.php?error=type");
             exit;
         }
 
         // 3. Subir la imagen si todo está correcto
         $dir = "uploads/avatars/";
-        if (!is_dir($dir)) mkdir($dir, 0777, true);
-        
-        $ext = pathinfo($_FILES['avatar']['name'], PATHINFO_EXTENSION);
-        $ext = preg_replace('/[^a-zA-Z0-9]/', '', $ext); 
+        if (!is_dir($dir)) mkdir($dir, 0755, true);
+
+        $ext = $permitidos[$mime_type];
         $nombre_archivo = "user_" . $user_id . "_" . time() . "." . $ext;
         $ruta_final = $dir . $nombre_archivo;
 
