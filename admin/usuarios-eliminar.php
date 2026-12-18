@@ -52,4 +52,4 @@ try {
 } catch (Throwable $e) {
     header('Location: usuarios.php?error=' . urlencode('Error al programar eliminación: ' . $e->getMessage()));
     exit;
-}
+}

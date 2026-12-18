@@ -24,7 +24,7 @@ try {
     $conn->begin_transaction();
 
     // 1. OBTENER DATOS DEL HORARIO
-    $st_h = $conn->prepare("SELECT hora, duracion_minutos, profesor_id, instrumento, capacidad, reservas_actuales FROM horarios WHERE id = ?");
+    $st_h = $conn->prepare("SELECT hora, duracion_minutos, profesor_id, instrumento, capacidad, reservas_actuales, tipo_turno, fecha_fin FROM horarios WHERE id = ?");
     $st_h->bind_param('i', $horario_id);
     $st_h->execute();
     $h_data = $st_h->get_result()->fetch_assoc();
@@ -116,11 +116,16 @@ $res_sol = $st_sol->get_result();
     // 5. INSERTAR O ACTUALIZAR RESERVA
     $observaciones = trim((string)($_POST['observaciones'] ?? '')); 
 
-    $sqlReserva = "INSERT INTO reservas (usuario_id, horario_id, fecha, estado, es_recurrente, suscripcion_id, observaciones)
-                   VALUES (?, ?, ?, 'confirmada', 1, ?, ?)
-                   ON DUPLICATE KEY UPDATE estado = 'confirmada', es_recurrente = 1, suscripcion_id = ?, observaciones = ?";
+    $instrumento_elegido = trim((string)($_POST['instrumento_elegido'] ?? ''));
+    if (empty($instrumento_elegido)) {
+        throw new Exception("Debes seleccionar el instrumento que deseas aprender.");
+    }
+
+    $sqlReserva = "INSERT INTO reservas (usuario_id, horario_id, fecha, estado, es_recurrente, suscripcion_id, observaciones, instrumento_reserva)
+                   VALUES (?, ?, ?, 'confirmada', 1, ?, ?, ?)
+                   ON DUPLICATE KEY UPDATE estado = 'confirmada', es_recurrente = 1, suscripcion_id = ?, observaciones = ?, instrumento_reserva = ?";
     $stmt = $conn->prepare($sqlReserva);
-    $stmt->bind_param("iisiiss", $user_id, $horario_id, $fecha_inicio, $sus_id, $observaciones, $sus_id, $observaciones);
+    $stmt->bind_param("iisiissss", $user_id, $horario_id, $fecha_inicio, $sus_id, $observaciones, $instrumento_elegido, $sus_id, $observaciones, $instrumento_elegido);
     $stmt->execute();
 
     // 6. ESTADÍSTICAS Y CONTADORES
@@ -153,28 +158,33 @@ $res_sol = $st_sol->get_result();
     $dias = ['Sunday'=>'Domingo','Monday'=>'Lunes','Tuesday'=>'Martes','Wednesday'=>'Miércoles','Thursday'=>'Jueves','Friday'=>'Viernes','Saturday'=>'Sábado'];
     $dia_f_esp = $dias[date('l', strtotime($fecha_inicio))] ?? '';
     $hora_f = substr($hora_inicio, 0, 5);
-    $inst = $h_data['instrumento'] ?? 'clase';
+    $inst = $instrumento_elegido;
+
+    // --- VARIABLES DINÁMICAS SEGÚN EL TIPO DE TURNO ---
+    $tipo_turno = $h_data['tipo_turno'] ?? 'fijo';
+    $txt_largo = ($tipo_turno === 'taller') ? 'un lugar en el taller' : 'una suscripción fija';
+    $txt_corto = ($tipo_turno === 'taller') ? 'taller' : 'suscripción fija';
 
     // 1. Notificar al alumno
-    $msg_alumno = "Se ha asignado una suscripción fija de $inst con $nom_prof para los días $dia_f_esp a las $hora_f hs.";
+    $msg_alumno = "Se ha asignado $txt_largo de $inst con $nom_prof para los días $dia_f_esp a las $hora_f hs.";
     enviarNotificacion($conn, $id_alumno, $msg_alumno, 'success', 'mis-reservas.php');
 
     // 1.5 Notificación EXCLUSIVA de la nota
     if (!empty($observaciones)) {
-        $msg_obs = "Nota sobre tu suscripción fija de $inst ($dia_f_esp): \"$observaciones\"";
+        $msg_obs = "Nota sobre tu $txt_corto de $inst ($dia_f_esp): \"$observaciones\"";
         enviarNotificacion($conn, $id_alumno, $msg_obs, 'info', 'mis-reservas.php');
     }
 
     // 2. Notificar al profesor
     if ($id_usuario_profe > 0 && $id_sesion !== $id_usuario_profe) {
         $prefijo = ($id_sesion === $id_alumno) ? "El alumno $nom_alu" : "La administración";
-        enviarNotificacion($conn, $id_usuario_profe, "$prefijo ha iniciado una suscripción fija de $inst para los días $dia_f_esp a las $hora_f hs.", 'info', 'mis-reservas.php');
+        enviarNotificacion($conn, $id_usuario_profe, "$prefijo ha iniciado $txt_largo de $inst para los días $dia_f_esp a las $hora_f hs.", 'info', 'mis-reservas.php');
     }
     
-    // REGISTRO: Profesor asigna suscripción fija
+    // REGISTRO: Profesor asigna
     if ($id_sesion === $id_usuario_profe) {
         // Si el que hizo la reserva es el mismo profesor que la dicta
-        $msg_audit = "El profesor $nom_prof ha asignado una suscripción fija de $inst al alumno $nom_alu para los días $dia_f_esp a las $hora_f hs.";
+        $msg_audit = "El profesor $nom_prof ha asignado $txt_largo de $inst al alumno $nom_alu para los días $dia_f_esp a las $hora_f hs.";
         
         $stmtAudit = $conn->prepare("INSERT INTO notificaciones (usuario_id, mensaje, tipo, leido) VALUES (0, ?, 'success', 1)");
         $stmtAudit->bind_param("s", $msg_audit);
@@ -183,9 +193,9 @@ $res_sol = $st_sol->get_result();
     }
     
     $conn->commit();
-    $_SESSION['mensaje_exito'] = "¡Suscripción fija activada correctamente!";
+    $_SESSION['mensaje_exito'] = ($tipo_turno === 'taller') ? "¡Inscripción al taller confirmada correctamente!" : "¡Suscripción fija activada correctamente!";
 
 } catch (Exception $e) {
     if (isset($conn)) $conn->rollback();
     $_SESSION['mensaje_error'] = $e->getMessage();
-}
+}

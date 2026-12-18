@@ -1,6 +1,14 @@
 <?php
 // config/database.php
 
+// Las credenciales reales viven en config/credenciales.php (fuera de git).
+// Si no existe, se usan variables de entorno.
+$__credenciales = __DIR__ . '/credenciales.php';
+if (is_file($__credenciales)) {
+    require_once $__credenciales;
+}
+unset($__credenciales);
+
 if (!defined('DB_HOST')) define('DB_HOST', getenv('DB_HOST'));
 if (!defined('DB_USER')) define('DB_USER', getenv('DB_USER'));
 if (!defined('DB_PASS')) define('DB_PASS', getenv('DB_PASS'));

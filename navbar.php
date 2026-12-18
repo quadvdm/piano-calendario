@@ -25,145 +25,146 @@ if ($user_id_sesion > 0 && isset($conn)) {
 ?>
 
 <style>
-    .nav-notif {
-        position: relative;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 10px !important;
-        margin-right: 5px;
-    }
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&display=swap');
 
-    .nav-notif i {
-        font-size: 1.1rem;
-        color: rgba(255, 255, 255, 0.7);
-        transition: 0.3s;
-    }
+.nav-notif {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px !important;
+    margin-right: 5px;
+}
 
-    .nav-notif:hover i {
-        color: #a78bfa;
-    }
+.nav-notif i {
+    font-size: 1.1rem;
+    color: rgba(255, 255, 255, 0.7);
+    transition: 0.3s;
+}
 
-    .notif-badge {
-        position: absolute;
-        top: 4px; 
-        right: 4px;
-        background: #ef4444;
-        color: white;
-        font-size: 0.6rem; 
-        font-weight: 800;
-        min-width: 12px; 
-        height: 12px;
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border: 2px solid #0b1220;
-        box-shadow: 0 0 8px rgba(239, 68, 68, 0.8); 
-        padding: 2px;
-        line-height: 1;
-    }
+.nav-notif:hover i {
+    color: #9ac26b;
+}
 
-    @keyframes pulse-red {
-        0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
-        70% { transform: scale(1.1); box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
-        100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-    }
+.notif-badge {
+    position: absolute;
+    top: 4px; 
+    right: 4px;
+    background: #ef4444;
+    color: white;
+    font-size: 0.6rem; 
+    font-weight: 800;
+    min-width: 12px; 
+    height: 12px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid #3d4a36;
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.4); 
+    padding: 2px;
+    line-height: 1;
+    animation: pulse-red 2s infinite;
+}
 
-    .notif-badge {
-        animation: pulse-red 2s infinite;
-    }
+@keyframes pulse-red {
+    0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    70% { transform: scale(1.1); box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+    100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
 
-    .main-navbar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 0.8rem 2rem;
-        background: rgba(11, 18, 32, 0.8);
-        backdrop-filter: blur(15px);
-        -webkit-backdrop-filter: blur(15px);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-        position: sticky;
-        top: 0;
-        z-index: 1000;
-        font-family: 'Inter', sans-serif;
-    }
+.main-navbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.8rem 2rem;
+    background: rgba(61, 74, 54, 0.95);
+    backdrop-filter: blur(15px);
+    -webkit-backdrop-filter: blur(15px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+    font-family: 'Inter', sans-serif;
+}
 
-    .nav-brand {
-        font-size: 1.25rem;
-        font-weight: 900;
-        color: #fff;
-        text-transform: uppercase;
-        letter-spacing: 2px;
-        text-shadow: 0 0 15px rgba(139, 92, 246, 0.4);
-    }
+.nav-brand {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: #efe4d5;
+    text-transform: none;
+    letter-spacing: 1px;
+    text-decoration: none;
+}
 
+.nav-menu {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+.menu-toggle {
+    display: none; 
+    flex-direction: column;
+    gap: 5px;
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+
+.menu-toggle span {
+    width: 25px; height: 3px;
+    background: #efe4d5; border-radius: 2px;
+}
+
+.nav-link {
+    color: rgba(255, 255, 255, 0.7);
+    text-decoration: none;
+    padding: 10px 16px;
+    border-radius: 12px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    transition: 0.3s;
+}
+
+.nav-link:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.nav-link.active {
+    color: #ffffff;
+    background: rgba(154, 194, 107, 0.25);
+    box-shadow: 0 0 15px rgba(154, 194, 107, 0.15);
+    border: 1px solid rgba(154, 194, 107, 0.4);
+}
+
+.nav-link-highlight { 
+    color: #9ac26b !important; 
+}
+
+@media (max-width: 1024px) {
+    .menu-toggle { display: flex; }
     .nav-menu {
-        display: flex;
-        gap: 10px;
-        align-items: center;
-    }
-
-    .menu-toggle {
-        display: none; 
+        display: none;
+        position: absolute;
+        top: 100%; left: 0; width: 100%;
         flex-direction: column;
-        gap: 5px;
-        background: none;
-        border: none;
-        cursor: pointer;
+        background: rgba(61, 74, 54, 0.98);
+        padding: 20px 0;
+        backdrop-filter: blur(20px);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     }
-
-    .menu-toggle span {
-        width: 25px; height: 3px;
-        background: #fff; border-radius: 2px;
-    }
-
-    .nav-link {
-        color: rgba(255, 255, 255, 0.6);
-        text-decoration: none;
-        padding: 10px 16px;
-        border-radius: 12px;
-        font-size: 0.85rem;
-        font-weight: 700;
-        transition: 0.3s;
-    }
-
-    .nav-link:hover {
-        color: #fff;
-        background: rgba(255, 255, 255, 0.05);
-    }
-
-    .nav-link.active {
-        color: #fff;
-        background: rgba(139, 92, 246, 0.2);
-        box-shadow: 0 0 15px rgba(139, 92, 246, 0.1);
-        border: 1px solid rgba(139, 92, 246, 0.3);
-    }
-
-    .nav-link-highlight { 
-        color: #fff !important; 
-    }
-
-    @media (max-width: 1024px) {
-        .menu-toggle { display: flex; }
-        .nav-menu {
-            display: none;
-            position: absolute;
-            top: 100%; left: 0; width: 100%;
-            flex-direction: column;
-            background: rgba(11, 18, 32, 0.95);
-            padding: 20px 0;
-            backdrop-filter: blur(20px);
-        }
-        .nav-menu.active { display: flex; }
-        .nav-link { width: 85%; text-align: center; margin: 5px 0; }
-    }
+    .nav-menu.active { display: flex; }
+    .nav-link { width: 85%; text-align: center; margin: 5px 0; }
+}
 </style>
 
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
 
 <nav class="main-navbar">
-    <div class="nav-brand">Anima Music</div>
+    <div class="nav-brand">Academia musical ánima</div>
 
     <button class="menu-toggle" onclick="toggleMenu()">
         <span></span><span></span><span></span>
@@ -171,8 +172,8 @@ if ($user_id_sesion > 0 && isset($conn)) {
 
     <div class="nav-menu" id="navMenu">
         <a href="dashboard.php" class="nav-link <?= ($current_page == 'dashboard.php') ? 'active' : '' ?>">Inicio</a>
-        <a href="calendario.php" class="nav-link <?= ($current_page == 'calendario.php') ? 'active' : '' ?>">Calendario</a>
-        <a href="mis-reservas.php" class="nav-link <?= ($current_page == 'mis-reservas.php') ? 'active' : '' ?>">Reservas</a>
+        <a href="calendario.php" class="nav-link <?= ($current_page == 'calendario.php') ? 'active' : '' ?>">Horarios Disponibles</a>
+        <a href="mis-reservas.php" class="nav-link <?= ($current_page == 'mis-reservas.php') ? 'active' : '' ?>">Mis Turnos</a>
         <a href="profesores.php" class="nav-link <?= ($current_page == 'profesores.php') ? 'active' : '' ?>">Profesores</a>
 
         <?php if ($check_rol === 'profesor' || $check_rol === 'admin-profesor'): ?>
@@ -214,4 +215,4 @@ if ($user_id_sesion > 0 && isset($conn)) {
             menu.classList.remove('active');
         }
     }
-</script>
+</script>

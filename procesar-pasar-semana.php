@@ -26,7 +26,7 @@ if ($reserva_id <= 0) {
 // 1. Obtener datos completos
 $sql = "
     SELECT r.*, 
-           h.id as hor_id, h.profesor_id, h.hora, h.tipo_turno, h.instrumento,
+           h.id as hor_id, h.profesor_id, h.hora, h.tipo_turno, r.instrumento_reserva AS instrumento,
            p.nombre AS profesor, 
            u.nombre AS alumno_nombre, u.apellido AS alumno_apellido
     FROM reservas r
@@ -127,4 +127,4 @@ try {
     if (isset($conn)) $conn->rollback();
     header('Location: mis-reservas.php?err=error_proceso');
 }
-exit;
+exit;

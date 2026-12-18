@@ -40,4 +40,4 @@ try {
 } catch (Exception $e) {
     header('Location: usuarios.php?error=' . urlencode($e->getMessage()));
 }
-exit;
+exit;

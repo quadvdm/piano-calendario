@@ -17,15 +17,13 @@ if (!empty($_SESSION['logged_in']) && !empty($_SESSION['user_id'])) {
 require_once __DIR__ . '/config/database.php';
 $dbConn = Database::getInstance()->getConnection();
 
-// OBTENER 3 PROFESORES AL AZAR 
 $profesores_destacados = [];
 $query_profesores = "
     SELECT p.nombre, p.especialidad, p.descripcion, p.experiencia, u.avatar 
     FROM profesores p 
     LEFT JOIN usuarios u ON p.id = u.id 
     WHERE p.activo = 1 
-    ORDER BY RAND() 
-    LIMIT 3
+    ORDER BY p.nombre ASC
 ";
 $res_prof = $dbConn->query($query_profesores);
 if ($res_prof) {
@@ -34,22 +32,22 @@ if ($res_prof) {
     }
 }
 
-/**
- * Lee credenciales desde el JSON de Google
- */
 function load_google_oauth_config(): array {
     $jsonPath = __DIR__ . '/client_secret_35991205187-oasjfgotcqsavn222k7frmlvhidt6f2m.apps.googleusercontent.com.json';
-    if (!file_exists($jsonPath)) { throw new RuntimeException("No se encontró el JSON"); }
+    if (!file_exists($jsonPath)) { throw new RuntimeException("No se encontr� el JSON"); }
     $raw = file_get_contents($jsonPath);
     $data = json_decode($raw, true);
     $web = $data['web'];
+    
+    $protocol = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http';
+    $redirect_uri = $protocol . '://' . $_SERVER['HTTP_HOST'] . '/login.php';
+
     return [
         'client_id'     => (string)($web['client_id'] ?? ''),
-        'redirect_uri'  => 'https://animamusica.ar/login.php',
+        'redirect_uri'  => $redirect_uri,
         'auth_uri'      => (string)($web['auth_uri'] ?? 'https://accounts.google.com/o/oauth2/v2/auth'),
     ];
 }
-
 function build_google_auth_url(array $cfg): string {
     $state = bin2hex(random_bytes(16));
     $_SESSION['oauth_state'] = $state;
@@ -71,7 +69,7 @@ try {
 } catch (Throwable $e) { exit("Error configurando OAuth"); }
 
 $is_local = (strpos($_SERVER['HTTP_HOST'], 'localhost') !== false || $_SERVER['HTTP_HOST'] === '127.0.0.1');
-$login_link = $is_local ? 'login.php' : htmlspecialchars($authUrl);
+$login_link = 'https://animamusica.ar/login.php';
 ?>
 
 <!doctype html>
@@ -86,15 +84,15 @@ $login_link = $is_local ? 'login.php' : htmlspecialchars($authUrl);
 
 <style>
 :root {
-  --bg-color: #131527; 
-  --bg-darker: #0d101b;
-  --glass-bg: rgba(255, 255, 255, 0.05); 
-  --glass-border: rgba(255, 255, 255, 0.12); 
-  --text: #f8fafc; 
-  --muted: #cbd5e1; 
-  --accent: #8b5cf6; 
-  --accent-glow: rgba(139, 92, 246, 0.5);
-  --gradient-primary: linear-gradient(135deg, #8b5cf6, #6d28d9);
+  --bg-color: #efe4d5;
+  --bg-darker: #e3d5c1;
+  --glass-bg: rgba(255, 255, 255, 0.5);
+  --glass-border: rgba(61, 74, 54, 0.1);
+  --text: #3d4a36;
+  --muted: #6b7562;
+  --accent: #9ac26b;
+  --accent-glow: rgba(154, 194, 107, 0.4);
+  --gradient-primary: linear-gradient(135deg, #4a5741, #3d4a36);
   --radius: 24px;
 }
 
@@ -104,8 +102,8 @@ html { min-height: 100vh; }
 body { 
     font-family: 'Inter', sans-serif; 
     background: 
-        radial-gradient(circle at 15% 20%, rgba(139, 92, 246, 0.25) 0%, transparent 45%), 
-        radial-gradient(circle at 85% 70%, rgba(109, 40, 217, 0.25) 0%, transparent 45%), 
+        radial-gradient(circle at 15% 20%, rgba(154, 194, 107, 0.15) 0%, transparent 45%), 
+        radial-gradient(circle at 85% 70%, rgba(212, 184, 149, 0.15) 0%, transparent 45%), 
         linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
     background-attachment: fixed;
     color: var(--text); 
@@ -115,83 +113,123 @@ body {
 }
 
 .particles { position: fixed; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; overflow: hidden; pointer-events: none;}
-.particle { position: absolute; background: rgba(255, 255, 255, 0.1); border-radius: 50%; box-shadow: 0 0 12px rgba(139, 92, 246, 0.4); }
-.particle:nth-child(1) { width: 5px; height: 5px; top: 20%; left: 10%; animation: float 15s infinite linear; }
-.particle:nth-child(2) { width: 7px; height: 7px; top: 60%; left: 85%; animation: float 18s infinite linear reverse; }
-.particle:nth-child(3) { width: 4px; height: 4px; top: 80%; left: 15%; animation: float 12s infinite linear; }
-.particle:nth-child(4) { width: 6px; height: 6px; top: 30%; left: 90%; animation: float 20s infinite linear reverse; }
-@keyframes float { 0%, 100% { transform: translateY(0) translateX(0); } 50% { transform: translateY(-20px) translateX(20px); } }
+.particle { position: absolute; color: #6b8f47; opacity: 0.9; user-select: none; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.08)); }
 
+.particle:nth-child(1) { top: 15%; left: 10%; animation: floatA 18s infinite linear; }
+.particle:nth-child(1)::after { content: '♪'; font-size: 40px; }
+.particle:nth-child(2) { top: 65%; left: 85%; animation: floatB 22s infinite linear; }
+.particle:nth-child(2)::after { content: '♫'; font-size: 55px; }
+.particle:nth-child(3) { top: 85%; left: 15%; animation: floatC 15s infinite linear; }
+.particle:nth-child(3)::after { content: '♬'; font-size: 35px; }
+.particle:nth-child(4) { top: 25%; left: 90%; animation: floatD 25s infinite linear; }
+.particle:nth-child(4)::after { content: '♩'; font-size: 45px; }
+.particle:nth-child(5) { top: 50%; left: 5%; animation: floatB 20s infinite linear reverse; }
+.particle:nth-child(5)::after { content: '𝄢'; font-size: 60px; }
+.particle:nth-child(6) { top: 10%; left: 65%; animation: floatC 19s infinite linear reverse; }
+.particle:nth-child(6)::after { content: '♪'; font-size: 30px; }
+.particle:nth-child(7) { top: 75%; left: 50%; animation: floatA 24s infinite linear reverse; }
+.particle:nth-child(7)::after { content: '♫'; font-size: 40px; }
+.particle:nth-child(8) { top: 35%; left: 40%; animation: floatD 17s infinite linear; }
+.particle:nth-child(8)::after { content: '♬'; font-size: 50px; }
 
-.header { display: flex; justify-content: space-between; align-items: center; padding: 24px 48px; max-width: 1200px; margin: 0 auto; }
-.logo-container { display: flex; align-items: center; gap: 12px; text-decoration: none; }
-.logo-icon { width: 48px; height: 48px; border-radius: 14px; background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; box-shadow: 0 0 25px var(--accent-glow); }
-.logo-text { font-size: 24px; font-weight: 800; letter-spacing: -0.5px; color: #fff; }
+@keyframes floatA { 
+    0% { transform: translate(0, 0) rotate(0deg); } 
+    33% { transform: translate(40px, -60px) rotate(15deg); } 
+    66% { transform: translate(-20px, -30px) rotate(-10deg); } 
+    100% { transform: translate(0, 0) rotate(0deg); } 
+}
+@keyframes floatB { 
+    0% { transform: translate(0, 0) rotate(0deg); } 
+    50% { transform: translate(-50px, -80px) rotate(-20deg); } 
+    100% { transform: translate(0, 0) rotate(0deg); } 
+}
+@keyframes floatC { 
+    0% { transform: translate(0, 0) rotate(0deg); } 
+    50% { transform: translate(60px, 50px) rotate(25deg); } 
+    100% { transform: translate(0, 0) rotate(0deg); } 
+}
+@keyframes floatD { 
+    0% { transform: translate(0, 0) rotate(0deg); } 
+    33% { transform: translate(-40px, 50px) rotate(-15deg); } 
+    66% { transform: translate(30px, -40px) rotate(10deg); } 
+    100% { transform: translate(0, 0) rotate(0deg); } 
+}
 
-.nav-links { display: flex; gap: 32px; align-items: center; }
-.login-btn { background: var(--gradient-primary); color: white; border: none; padding: 12px 28px; border-radius: 12px; font-weight: 700; font-size: 15px; cursor: pointer; transition: 0.3s ease; text-decoration: none; box-shadow: 0 8px 24px var(--accent-glow); }
-.login-btn:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(139, 92, 246, 0.7); }
+.header { display: flex; justify-content: center; align-items: center; padding: 15px 48px; max-width: 1200px; margin: 0 auto; position: relative; }
+.logo-container { display: flex; align-items: center; text-decoration: none; }
 
-.main-content { max-width: 1200px; margin: 0 auto; padding: 40px 48px; display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: center; }
+.logo-stack { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; transition: transform 0.3s ease; }
+.logo-stack:hover { transform: scale(1.02); }
+.logo-ama { height: 60px; width: auto; object-fit: contain; mix-blend-mode: darken; margin: 0 auto; display: block; }
+.logo-academia { width: 300px; height: auto; object-fit: contain; mix-blend-mode: darken; margin: 0 auto; display: block; }
+
+.nav-links { display: flex; gap: 32px; align-items: center; position: absolute; right: 48px; }
+.login-btn { background: var(--gradient-primary); color: white; border: none; padding: 12px 28px; border-radius: 12px; font-weight: 700; font-size: 15px; cursor: pointer; transition: 0.3s ease; text-decoration: none; box-shadow: 0 8px 24px rgba(61, 74, 54, 0.3); }
+.login-btn:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(61, 74, 54, 0.4); }
+
+.main-content { max-width: 1200px; margin: 0 auto; padding: 20px 48px 40px; display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: center; }
 .hero-text { max-width: 540px; }
-.hero-text h1 { font-size: 56px; font-weight: 800; line-height: 1.1; letter-spacing: -1px; margin-bottom: 24px; }
-.highlight { position: relative; display: inline-block; color: #fff; }
-.highlight::after { content: ''; position: absolute; bottom: 4px; left: 0; width: 100%; height: 8px; background: rgba(139, 92, 246, 0.5); z-index: -1; border-radius: 4px; }
+.hero-text h1 { font-size: 56px; font-weight: 800; line-height: 1.1; letter-spacing: -1px; margin-bottom: 24px; color: var(--text); }
+.highlight { position: relative; display: inline-block; color: var(--text); }
+.highlight::after { content: ''; position: absolute; bottom: 4px; left: 0; width: 100%; height: 8px; background: var(--accent-glow); z-index: -1; border-radius: 4px; }
 .hero-text p { font-size: 18px; line-height: 1.6; color: var(--muted); margin-bottom: 36px; }
 
-.primary-btn { background: var(--gradient-primary); color: white; padding: 18px 36px; border-radius: 14px; font-weight: 800; font-size: 16px; text-decoration: none; display: inline-flex; align-items: center; gap: 12px; box-shadow: 0 10px 30px var(--accent-glow); transition: 0.3s; }
-.primary-btn:hover { transform: translateY(-3px); box-shadow: 0 15px 40px rgba(139, 92, 246, 0.7); }
+.primary-btn { background: var(--gradient-primary); color: white; padding: 18px 36px; border-radius: 14px; font-weight: 800; font-size: 16px; text-decoration: none; display: inline-flex; align-items: center; gap: 12px; box-shadow: 0 10px 30px rgba(61, 74, 54, 0.3); transition: 0.3s; }
+.primary-btn:hover { transform: translateY(-3px); box-shadow: 0 15px 40px rgba(61, 74, 54, 0.4); }
 .btn-icon { width: 20px; height: 20px; }
 
-.features-card { background: var(--glass-bg); backdrop-filter: blur(20px); border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 40px; box-shadow: 0 30px 60px rgba(0,0,0,0.5); }
+.features-card { background: var(--glass-bg); backdrop-filter: blur(20px); border: 1px solid var(--glass-border); border-radius: var(--radius); padding: 40px; box-shadow: 0 20px 50px rgba(0,0,0,0.05); }
 .feature-list { display: flex; flex-direction: column; gap: 28px; }
 .feature-item { display: flex; align-items: flex-start; gap: 16px; }
-.feature-icon { width: 48px; height: 48px; border-radius: 14px; background: rgba(139, 92, 246, 0.2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid rgba(139, 92, 246, 0.3); }
-.feature-icon svg { width: 24px; height: 24px; color: var(--accent); }
-.feature-content h3 { font-size: 18px; font-weight: 700; margin-bottom: 6px; color: #fff; }
+.feature-icon { width: 48px; height: 48px; border-radius: 14px; background: var(--accent-glow); display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 1px solid rgba(154, 194, 107, 0.5); }
+.feature-icon svg { width: 24px; height: 24px; color: var(--text); }
+.feature-content h3 { font-size: 18px; font-weight: 700; margin-bottom: 6px; color: var(--text); }
 .feature-content p { font-size: 14px; line-height: 1.5; color: var(--muted); margin: 0; }
 
 .how-it-works { max-width: 1200px; margin: 80px auto 40px; padding: 0 48px; }
-.section-title { font-size: 36px; font-weight: 800; text-align: center; margin-bottom: 60px; color: #fff; letter-spacing: -1px; }
+.section-title { font-size: 36px; font-weight: 800; text-align: center; margin-bottom: 60px; color: var(--text); letter-spacing: -1px; }
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; }
-.step { background: var(--glass-bg); backdrop-filter: blur(10px); border: 1px solid var(--glass-border); border-radius: 20px; padding: 32px; text-align: center; transition: 0.3s ease; }
-.step:hover { transform: translateY(-8px); border-color: rgba(139, 92, 246, 0.5); box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4); }
-.step-number { width: 56px; height: 56px; border-radius: 50%; background: var(--gradient-primary); color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; margin: 0 auto 24px; box-shadow: 0 5px 20px var(--accent-glow); }
-.step h3 { font-size: 20px; font-weight: 700; margin-bottom: 12px; color: #fff; }
+.step { background: var(--glass-bg); backdrop-filter: blur(10px); border: 1px solid var(--glass-border); border-radius: 20px; padding: 32px; text-align: center; transition: 0.3s ease; box-shadow: 0 10px 30px rgba(0,0,0,0.03); }
+.step:hover { transform: translateY(-8px); border-color: var(--accent); box-shadow: 0 20px 40px rgba(0, 0, 0, 0.08); }
+.step-number { width: 56px; height: 56px; border-radius: 50%; background: var(--gradient-primary); color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; margin: 0 auto 24px; box-shadow: 0 5px 20px rgba(61, 74, 54, 0.3); }
+.step h3 { font-size: 20px; font-weight: 700; margin-bottom: 12px; color: var(--text); }
 .step p { font-size: 15px; line-height: 1.6; color: var(--muted); margin: 0; }
-
 
 .profesores-section { max-width: 1200px; margin: 80px auto 80px; padding: 0 48px; }
 .prof-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 32px; }
-.prof-card { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 20px; padding: 30px; transition: 0.3s; }
-.prof-card:hover { background: rgba(255, 255, 255, 0.08); transform: translateY(-5px); border-color: rgba(139, 92, 246, 0.6); box-shadow: 0 15px 30px rgba(0,0,0,0.3); }
+.prof-card { background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: 20px; padding: 30px; transition: 0.3s; box-shadow: 0 10px 30px rgba(0,0,0,0.03); }
+.prof-card:hover { background: #fff; transform: translateY(-5px); border-color: var(--accent); box-shadow: 0 15px 30px rgba(0,0,0,0.08); }
 .prof-header { display: flex; align-items: center; gap: 18px; margin-bottom: 20px; }
 
-.prof-avatar { width: 64px; height: 64px; border-radius: 16px; object-fit: cover; background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; color: #fff; box-shadow: 0 4px 15px rgba(0,0,0,0.4); }
-.prof-info h3 { font-size: 20px; font-weight: 800; margin-bottom: 4px; color: #fff; }
-.prof-info p { color: var(--accent); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+.prof-avatar { width: 64px; height: 64px; border-radius: 16px; object-fit: cover; background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; color: white; box-shadow: 0 4px 15px rgba(61, 74, 54, 0.2); }
+.prof-info h3 { font-size: 20px; font-weight: 800; margin-bottom: 4px; color: var(--text); }
+.prof-info p { color: var(--accent); font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; }
 .prof-tags { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
-.tag { background: rgba(139, 92, 246, 0.15); border: 1px solid rgba(139, 92, 246, 0.3); padding: 5px 10px; border-radius: 8px; font-size: 11px; font-weight: 700; color: #e2e8f0; }
-.prof-desc { font-size: 14px; color: var(--muted); margin-bottom: 20px; font-style: italic; border-left: 2px solid var(--accent); padding-left: 12px; line-height: 1.5; }
+.tag { background: var(--bg-darker); border: 1px solid var(--glass-border); padding: 5px 10px; border-radius: 8px; font-size: 11px; font-weight: 700; color: var(--text); }
+.prof-desc { font-size: 14px; color: var(--muted); margin-bottom: 20px; font-style: italic; border-left: 3px solid var(--accent); padding-left: 12px; line-height: 1.5; }
 
 .footer { text-align: center; padding: 40px 0; border-top: 1px solid var(--glass-border); margin: 0 48px; color: var(--muted); font-size: 14px; }
 
 @media (max-width: 1024px) { .main-content { grid-template-columns: 1fr; gap: 48px; } .hero-text h1 { font-size: 48px; } .steps { grid-template-columns: 1fr; gap: 24px; } }
-@media (max-width: 768px) { .header, .main-content, .how-it-works, .profesores-section { padding-left: 24px; padding-right: 24px; } .hero-text h1 { font-size: 38px; } .nav-links { display: none; } }
+@media (max-width: 768px) { .header { justify-content: center; padding-left: 24px; padding-right: 24px; } .nav-links { display: none; } .main-content, .how-it-works, .profesores-section { padding-left: 24px; padding-right: 24px; } .hero-text h1 { font-size: 38px; } }
 </style>
 </head>
 
 <body>
-  <div class="particles"><div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div></div>
+  <div class="particles">
+  <div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div>
+  <div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div>
+</div>
 
   <header class="header">
-    <a href="index.php" class="logo-container">
-      <div class="logo-icon">
-        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M12 3V21M8 6V18M16 6V18M5 9V15M19 9V15" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+    <a href="index.php" class="logo-container" style="text-decoration: none;">
+      <div class="logo-stack">
+        <!-- Imagen superior (AMA) - Tamaño moderado -->
+        <img src="img/ama.png" alt="AMA" class="logo-ama">
+        
+        <!-- Imagen inferior (Texto y líneas) - Más grande -->
+        <img src="img/academia.png" alt="Academia Musical Ánima" class="logo-academia">
       </div>
-      <div class="logo-text">Anima Música</div>
     </a>
 
     <nav class="nav-links">
@@ -284,4 +322,4 @@ body {
     <p style="margin-top: 10px; font-size: 13px;">Acceso exclusivo mediante <a href="<?= $login_link ?>" style="color: var(--accent); text-decoration: none; font-weight: 600;">Google Auth</a></p>
   </footer>
 </body>
-</html>
+</html>

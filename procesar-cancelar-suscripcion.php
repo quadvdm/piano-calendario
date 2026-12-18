@@ -27,10 +27,11 @@ if ($sus_id <= 0) {
 
 // 1. Obtener datos de la suscripción
 $sqlSus = "
-    SELECT s.*, h.profesor_id, h.id as hor_id, h.instrumento, p.nombre AS nombre_profesor, 
+    SELECT s.*, h.profesor_id, h.id as hor_id, r.instrumento_reserva AS instrumento, p.nombre AS nombre_profesor, 
            u.nombre, u.apellido
     FROM suscripciones s
     INNER JOIN horarios h ON s.horario_id = h.id
+    INNER JOIN reservas r ON r.suscripcion_id = s.id  -- Unimos con reservas para obtener el instrumento
     INNER JOIN profesores p ON h.profesor_id = p.id
     INNER JOIN usuarios u ON s.usuario_id = u.id
     WHERE s.id = ?
@@ -110,7 +111,7 @@ try {
     // NOTIFICAR CANCELACIÓN (Suscripción Fija)
     $id_sesion = (int)($_SESSION['user_id'] ?? 0);
     $id_alumno = (int)$sus['usuario_id']; 
-    $inst = $sus['instrumento'] ?? 'clase';
+    $inst = $sus['instrumento_reserva'] ?? $sus['instrumento'] ?? 'clase';
     
     $nom_alu = trim(($sus['nombre'] ?? '') . ' ' . ($sus['apellido'] ?? ''));
     $nom_prof = $sus['nombre_profesor'] ?? 'Profesor';
@@ -138,4 +139,4 @@ try {
     if (isset($conn)) $conn->rollback();
     header('Location: mis-reservas.php?err=error_proceso');
 }
-exit;
+exit;

@@ -121,4 +121,4 @@ $currentRole = $u['rol'];
         * Para otorgar permisos de administrador, utiliza <a href="usuarios.php" style="color: #8b5cf6;">Gestión de Usuarios</a>.
         Para asignar el rol de Profesor, utiliza el módulo de <a href="profesores1.php" style="color: #8b5cf6;">Profesores</a>.
     </p>
-</div>
+</div>

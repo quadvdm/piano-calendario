@@ -22,7 +22,7 @@ while ($rowConf = $resConf->fetch_assoc()) {
 $diasAnticipacion = (int)($config['dias_anticipacion_reserva'] ?? 0);
 $minFecha = date('Y-m-d', strtotime("+{$diasAnticipacion} days"));
 
-$check_query = "SELECT id, fecha_especifica, hora, duracion_minutos, tipo_turno, reservas_actuales 
+$check_query = "SELECT id, fecha_especifica, fecha_fin, hora, duracion_minutos, tipo_turno, reservas_actuales 
                 FROM horarios 
                 WHERE activo = 1";
 
@@ -31,81 +31,62 @@ $res_check = $conn->query($check_query);
 while ($row = $res_check->fetch_assoc()) {
 
     $fecha_inicio = $row['fecha_especifica'] . ' ' . $row['hora'];
-    $fecha_fin = date('Y-m-d H:i:s', strtotime($fecha_inicio . " + " . $row['duracion_minutos'] . " minutes"));
+    $fecha_fin_clase = date('Y-m-d H:i:s', strtotime($fecha_inicio . " + " . $row['duracion_minutos'] . " minutes"));
     $dia_anterior = date('Y-m-d', strtotime($row['fecha_especifica'] . ' -1 day'));
 
-    if (
-        $diasAnticipacion > 0 &&
-        (int)$row['reservas_actuales'] === 0 &&
-        $row['fecha_especifica'] < $minFecha
-    ) {
+    // --- 1. REGLA DE CONGELACIÓN (Taller con alumnos) ---
+    // Si el turno es Taller y tiene alumnos, el script automático NO lo mueve.
+    // Se queda esperando a que el administrador finalice la clase en reservas-asistencia.php[cite: 16, 17].
+    if ($row['tipo_turno'] === 'taller' && (int)$row['reservas_actuales'] > 0) {
+        continue; 
+    }
 
+    // --- 2. LÓGICA DE ROTACIÓN PARA TURNOS VACÍOS O TERMINADOS ---
+    // Se activa si la hora de la clase ya terminó O si el turno está vacío y ya es el día de la clase.
+    if ($ahora > $fecha_fin_clase || ((int)$row['reservas_actuales'] === 0 && $hoy >= $row['fecha_especifica'])) {
+        
         if ($row['tipo_turno'] === 'fijo') {
+            // El turno fijo rota siempre 7 días.
+            // NO reseteamos reservas_actuales para que el horario siga figurando como 'Reservada'.
+            $nueva_f = date('Y-m-d', strtotime($row['fecha_especifica'] . " + 7 days"));
+            $conn->query("UPDATE horarios SET fecha_especifica = '$nueva_f' WHERE id = {$row['id']}");
+        } 
+        elseif ($row['tipo_turno'] === 'taller') {
+            // Si el taller está LIBRE (0 alumnos), verificamos si aún tiene semanas por delante.
+            $es_taller_vigente = (!empty($row['fecha_fin']) && $row['fecha_especifica'] < $row['fecha_fin']);
+            
+            if ($es_taller_vigente) {
+                // Taller libre y vigente: salta a la semana siguiente automáticamente[cite: 17].
+                $nueva_f = date('Y-m-d', strtotime($row['fecha_especifica'] . " + 7 days"));
+                $conn->query("UPDATE horarios SET fecha_especifica = '$nueva_f' WHERE id = {$row['id']}");
+            } else {
+                // Taller llegó a su FECHA FIN: solo se elimina si ya terminó el horario de la clase[cite: 17].
+                if ($ahora > $fecha_fin_clase) {
+                    // Desvincular suscripciones activas para evitar error de clave foránea[cite: 11, 17].
+                    $conn->query("UPDATE suscripciones SET activo = 0, horario_id = NULL WHERE horario_id = {$row['id']}");
+                    $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
+                    $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
+                }
+            }
+        } 
+        else {
+            // Turno extra: se elimina definitivamente al finalizar el tiempo de clase[cite: 17].
+            if ($ahora > $fecha_fin_clase) {
+                $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
+                $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
+            }
+        }
+        continue;
+    }
 
+    // --- 3. LÓGICA DE ANTICIPACIÓN (Opcional, se mantiene de tu código) ---
+    if ($diasAnticipacion > 0 && (int)$row['reservas_actuales'] === 0 && $row['fecha_especifica'] < $minFecha) {
+        if ($row['tipo_turno'] === 'fijo') {
             $nueva_fecha = $row['fecha_especifica'];
             while ($nueva_fecha < $minFecha) {
                 $nueva_fecha = date('Y-m-d', strtotime($nueva_fecha . " + 7 days"));
             }
-
-            $conn->query("UPDATE horarios 
-                          SET fecha_especifica = '$nueva_fecha' 
-                          WHERE id = {$row['id']}");
-        } else {
-            // extra → eliminar
-            $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
-            $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
-        }
-
-        continue;
-    }
-
-    // CASO 0: TURNO DE HOY CANCELADO
-    if ((int)$row['reservas_actuales'] === 0 
-        && $hoy == $row['fecha_especifica']) {
-
-        if ($row['tipo_turno'] === 'extra') {
-            $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
-            $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
-        } else {
-            $nueva_fecha = date('Y-m-d', strtotime($row['fecha_especifica'] . " + 7 days"));
-            $conn->query("UPDATE horarios 
-                          SET fecha_especifica = '$nueva_fecha' 
-                          WHERE id = {$row['id']}");
-        }
-
-        continue;
-    }
-
-    // CASO 1: TURNO VACÍO (días anteriores)
-    if ((int)$row['reservas_actuales'] === 0 
-        && $hoy > $dia_anterior 
-        && $hoy != $row['fecha_especifica']) {
-
-        if ($row['tipo_turno'] === 'fijo') {
-            $nueva_fecha = date('Y-m-d', strtotime($row['fecha_especifica'] . " + 7 days"));
-            $conn->query("UPDATE horarios 
-                          SET fecha_especifica = '$nueva_fecha' 
-                          WHERE id = {$row['id']}");
-        } else {
-            $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
-            $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
-        }
-
-        continue;
-    }
-
-    // CASO 2: TURNO CON RESERVAS
-    if ($ahora > $fecha_fin) {
-
-        if ($row['tipo_turno'] === 'fijo') {
-            $nueva_fecha = date('Y-m-d', strtotime($row['fecha_especifica'] . " + 7 days"));
-            $conn->query("UPDATE horarios 
-                          SET fecha_especifica = '$nueva_fecha',
-                              reservas_actuales = 0 
-                          WHERE id = {$row['id']}");
-        } else {
-            $conn->query("DELETE FROM reservas WHERE horario_id = {$row['id']}");
-            $conn->query("DELETE FROM horarios WHERE id = {$row['id']}");
+            $conn->query("UPDATE horarios SET fecha_especifica = '$nueva_fecha' WHERE id = {$row['id']}");
         }
     }
 }
@@ -159,18 +140,6 @@ $all_instrumentos = $conn->query("SELECT DISTINCT instrumento FROM horarios WHER
 ?>
 
 <style>
-:root {
-    --bg: #0b1220;
-    --bg2: #070b14;
-    --card-bg: rgba(255, 255, 255, 0.03);
-    --border: rgba(255, 255, 255, 0.08);
-    --text: #f3f4f6;
-    --muted: #9ca3af;
-    --accent: #4f46e5;
-    --danger: #991b1b; 
-    --radius: 14px;
-}
-
 * { box-sizing: border-box; }
 
 body {
@@ -224,6 +193,7 @@ body {
 .badge-tipo { padding: 4px 10px; border-radius: 6px; font-size: 10px; font-weight: 800; text-transform: uppercase; border: 1px solid transparent; }
 .badge-fijo { background: rgba(59, 130, 246, 0.1); color: #60a5fa; border-color: rgba(59, 130, 246, 0.2); }
 .badge-extra { background: rgba(245, 158, 11, 0.1); color: #fbbf24; border-color: rgba(245, 158, 11, 0.2); }
+.badge-taller { background: rgba(168, 85, 247, 0.1); color: #c084fc; border-color: rgba(168, 85, 247, 0.2); }
 
 .status-pill { padding: 5px 10px; border-radius: 20px; font-size: 10px; font-weight: 800; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .status-reservada { background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.15); }
@@ -350,8 +320,15 @@ body {
                 <tr>
                     <td style="font-family: monospace; opacity: 0.3; font-size: 11px;">#<?= $h['id'] ?></td>
                     <td>
-                        <div style="font-weight: 700;"><?= date('d/m/Y', strtotime($h['fecha_especifica'])) ?></div>
-                        <div style="font-weight: 700; color: #64748b;"><?= $h['dia_semana'] ?></div>
+                        <div style="font-weight: 700;">
+                            <?= date('d/m/Y', strtotime($h['fecha_especifica'])) ?>
+                            <?php if ($h['tipo_turno'] === 'taller' && !empty($h['fecha_fin'])): ?>
+                                <div style="font-size: 11px; color: #c084fc; font-weight: 800; margin-top: 2px;">
+                                    al <?= date('d/m/Y', strtotime($h['fecha_fin'])) ?>
+                                </div>
+                            <?php endif; ?>
+                        </div>
+                        <div style="font-weight: 700; color: #64748b; margin-top: 2px;"><?= $h['dia_semana'] ?></div>
                     </td>
                     <td>
                         <div style="font-weight: 800; color: #60a5fa; font-size: 14px;"><?= substr($h['hora'], 0, 5) ?> <span style="font-size: 10px; opacity: 0.7;">HS</span></div>
@@ -367,7 +344,14 @@ body {
                         <?= $h['modalidad'] ?>
                     </td>
 
-                    <td><span class="badge-tipo <?= $h['tipo_turno'] === 'fijo' ? 'badge-fijo' : 'badge-extra' ?>"><?= $h['tipo_turno'] ?></span></td>
+                    <td>
+                        <span class="badge-tipo badge-<?= strtolower($h['tipo_turno']) ?>"><?= $h['tipo_turno'] ?></span>
+                        <?php if ($h['tipo_turno'] === 'taller' && !empty($h['observaciones'])): ?>
+                            <div title="<?= htmlspecialchars($h['observaciones']) ?>" style="margin-top: 8px; font-size: 15px; color: #9ca3af; max-width: 150px; line-height: 1.3; border-left: 2px solid #c084fc; padding-left: 6px; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;">
+                                <?= htmlspecialchars($h['observaciones']) ?>
+                            </div>
+                        <?php endif; ?>
+                    </td>
                     <td>
                         <?php if ($h['reservas_actuales'] > 0): ?>
                             <span class="status-pill status-reservada"><i class="fas fa-circle" style="font-size: 7px;"></i> Reservada</span>
@@ -472,4 +456,4 @@ document.addEventListener('DOMContentLoaded', () => {
         cargarHorarios(location.href, false);
     });
 });
-</script>
+</script>

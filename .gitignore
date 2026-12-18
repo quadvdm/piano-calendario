@@ -11,3 +11,11 @@ uploads/avatars/*
 # Archivos de sistema
 .DS_Store
 Thumbs.db
+# Credenciales locales (no subir nunca)
+config/credenciales.php
+
+# Copias y herramientas locales
+_servidor/
+*.bat
+*-log.txt
+calendario-bak-*.php

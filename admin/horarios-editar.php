@@ -22,6 +22,14 @@ $h = $st->get_result()->fetch_assoc();
 $st->close();
 
 if (!$h) { header('Location: horarios.php'); exit; }
+$stRes = $conn->prepare("SELECT id, usuario_id, suscripcion_id, instrumento_reserva FROM reservas WHERE horario_id = ? AND estado IN ('pendiente', 'confirmada') LIMIT 1");
+$stRes->bind_param('i', $id);
+$stRes->execute();
+$reserva_vinculada = $stRes->get_result()->fetch_assoc();
+$stRes->close();
+
+$tiene_reserva = $reserva_vinculada ? true : false;
+$susc_id_actual = $reserva_vinculada['suscripcion_id'] ?? null;
 
 // --- OBTENER CONFIGURACIONES ---
 $resConf = $conn->query("SELECT clave, valor FROM configuraciones WHERE clave IN ('horario_apertura', 'horario_cierre', 'dias_anticipacion_reserva')");
@@ -42,13 +50,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $hora_inicio = trim((string)($_POST['hora'] ?? ''));
     $dur    = (int)($_POST['duracion_minutos'] ?? 60);
     $prof   = (int)($_POST['profesor_id'] ?? 0);
-    $instr  = trim((string)($_POST['instrumento'] ?? ''));
+    if ($tiene_reserva) {
+        $instr = $h['instrumento']; // No alteramos los instrumentos del horario
+        $instr_reserva = trim((string)($_POST['instrumento_reserva'] ?? ''));
+        if (empty($instr_reserva)) throw new Exception('Debes seleccionar el instrumento del alumno.');
+    } else {
+        $instrumento_post = $_POST['instrumento'] ?? [];
+        $instr = is_array($instrumento_post) ? trim(implode(', ', $instrumento_post)) : trim((string)$instrumento_post);
+        if (empty($instr)) throw new Exception('Por favor selecciona al menos un instrumento.');
+    }
     $tipo   = (string)($_POST['tipo_turno'] ?? 'fijo');
     $mod    = (string)($_POST['modalidad'] ?? 'Presencial');
+    
+    // --- NUEVO PARA TALLER ---
+    $fecha_fin_post = (string)($_POST['fecha_fin'] ?? '');
+    $cap = (int)($_POST['capacidad'] ?? 1);
+    if ($cap < 1) $cap = 1;
+    $observaciones = trim((string)($_POST['observaciones'] ?? ''));
 
     try {
         if (empty($fecha) || empty($hora_inicio) || $prof === 0 || empty($instr)) {
             throw new Exception('Por favor completa los campos obligatorios.');
+        }
+
+        // Validación exclusiva de Taller
+        if ($tipo === 'taller') {
+            if (empty($fecha_fin_post)) throw new Exception('Los turnos tipo Taller requieren una fecha de finalización.');
+            if ($fecha_fin_post < $fecha) throw new Exception('La fecha de finalización no puede ser anterior a la de inicio.');
         }
 
         $timestamp_inicio = strtotime($fecha . ' ' . $hora_inicio);
@@ -56,94 +84,118 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $dias_esp = ['Sunday'=>'Domingo','Monday'=>'Lunes','Tuesday'=>'Martes','Wednesday'=>'Miércoles','Thursday'=>'Jueves','Friday'=>'Viernes','Saturday'=>'Sábado'];
         $dia_nombre = $dias_esp[date('l', $timestamp_inicio)] ?? '';
 
-        // --- LÓGICA DE SOLAPAMIENTO ---
-        $sql_conf = "SELECT h.id, p.nombre as prof_nombre, h.tipo_turno, h.fecha_especifica, h.modalidad, h.profesor_id, h.hora, h.duracion_minutos 
+        // Variables de cruce para Taller
+        $fecha_fin_param = ($tipo === 'taller') ? $fecha_fin_post : $fecha;
+        $fecha_fin_update = ($tipo === 'taller') ? $fecha_fin_post : null;
+
+        // --- LÓGICA DE SOLAPAMIENTO MAESTRA (RESTAURADA E INTEGRADA) ---
+        $sql_conf = "SELECT h.id, p.nombre as prof_nombre, h.tipo_turno, h.fecha_especifica, h.fecha_fin, h.modalidad, h.profesor_id, h.hora, h.duracion_minutos 
                      FROM horarios h 
                      JOIN profesores p ON h.profesor_id = p.id
                      WHERE h.activo = 1 AND h.id != ? AND h.dia_semana = ? 
                      AND (
                          (? = 'extra' AND (
                              (h.tipo_turno = 'extra' AND h.fecha_especifica = ?) OR 
-                             (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?)
+                             (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?) OR
+                             (h.tipo_turno = 'taller' AND h.fecha_especifica <= ? AND h.fecha_fin >= ?)
                          ))
                          OR 
                          (? = 'fijo' AND (
                              (h.tipo_turno = 'fijo') OR 
-                             (h.tipo_turno = 'extra' AND h.fecha_especifica >= ?)
+                             (h.tipo_turno = 'extra' AND h.fecha_especifica >= ?) OR
+                             (h.tipo_turno = 'taller' AND h.fecha_fin >= ?)
+                         ))
+                         OR
+                         (? = 'taller' AND (
+                             (h.tipo_turno = 'extra' AND h.fecha_especifica >= ? AND h.fecha_especifica <= ?) OR
+                             (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?) OR
+                             (h.tipo_turno = 'taller' AND h.fecha_especifica <= ? AND h.fecha_fin >= ?)
                          ))
                      )
-                     AND (
-                        ? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) 
-                        AND 
-                        ? > h.hora
-                     )";
+                     AND ( ? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ? > h.hora )";
 
         $st_c = $conn->prepare($sql_conf);
-        
-        $st_c->bind_param('issssssss', 
-            $id, 
-            $dia_nombre, 
-            $tipo, $fecha, $fecha, 
-            $tipo, $fecha,
+        // 18 parámetros para cubrir todas las combinaciones[cite: 10]
+        $st_c->bind_param('isssssssssssssssss', 
+            $id, $dia_nombre, 
+            $tipo, $fecha, $fecha, $fecha, $fecha, 
+            $tipo, $fecha, $fecha,
+            $tipo, $fecha, $fecha_fin_param, $fecha_fin_param, $fecha_fin_param, $fecha,
             $hora_inicio, $hora_fin
         );
         
         $st_c->execute();
         $res_c = $st_c->get_result();
 
+        $presenciales_simultaneos = 0;
+
+        $presenciales_simultaneos = 0;
+        $nueva_ini = strtotime($fecha . ' ' . $hora_inicio);
+        $nueva_fin = $nueva_ini + ($dur * 60);
+
         while ($c = $res_c->fetch_assoc()) {
-            $h_ini_c = substr($c['hora'], 0, 5);
-            $h_fin_c = date('H:i', strtotime($c['hora'] . " + {$c['duracion_minutos']} minutes"));
-            $dia_texto = ($c['tipo_turno'] === 'fijo') ? "fijo recurrente los {$dia_nombre}" : "el día " . date('d/m/Y', strtotime($c['fecha_especifica']));
+            $h_ini_c = strtotime($fecha . ' ' . $c['hora']);
+            $h_fin_c = $h_ini_c + ($c['duracion_minutos'] * 60);
             
-            if ((int)$c['profesor_id'] === $prof) {
-                throw new Exception("El profesor {$c['prof_nombre']} ya tiene clase de {$h_ini_c} a {$h_fin_c} hs.");
-            }
-            if (strtolower($mod) === 'presencial' && strtolower((string)$c['modalidad']) === 'presencial') {
-                throw new Exception("El salón Presencial ya está ocupado {$dia_texto} de {$h_ini_c} a {$h_fin_c} hs por el profesor {$c['prof_nombre']}.");
+            // --- VALIDACIÓN ESTRICTA DE SOLAPAMIENTO (Permite clases continuas ej: 12 a 13 y 13 a 14) ---
+            if ($nueva_ini < $h_fin_c && $nueva_fin > $h_ini_c) {
+                
+                $h_ini_format = date('H:i', $h_ini_c);
+                $h_fin_format = date('H:i', $h_fin_c);
+
+                // Texto descriptivo del choque según tipo
+                if ($c['tipo_turno'] === 'fijo') {
+                    $dia_texto = "fijo recurrente los {$dia_nombre}";
+                } elseif ($c['tipo_turno'] === 'taller') {
+                    $dia_texto = "en taller del " . date('d/m/Y', strtotime($c['fecha_especifica'])) . " al " . date('d/m/Y', strtotime($c['fecha_fin'] ?? ''));
+                } else {
+                    $dia_texto = "el día " . date('d/m/Y', strtotime($c['fecha_especifica']));
+                }
+                
+                // 1. Verificar Profesor
+                if ((int)$c['profesor_id'] === $prof) {
+                    throw new Exception("El profesor {$c['prof_nombre']} ya tiene clase de {$h_ini_format} a {$h_fin_format} hs.");
+                }
+                
+                // 2. Verificar Salón (Hasta 10 presenciales)
+                if (strtolower($mod) === 'presencial' && strtolower((string)$c['modalidad']) === 'presencial') {
+                    $presenciales_simultaneos++;
+                    if ($presenciales_simultaneos >= 10) {
+                        throw new Exception("Los 10 salones presenciales ya están ocupados {$dia_texto} de {$h_ini_format} a {$h_fin_format} hs.");
+                    }
+                }
             }
         }
 
-        // --- ACTUALIZACIÓN ---
         $conn->begin_transaction();
 
-        // 1. Verificar si este horario tiene una reserva activa para gestionar la suscripción
-        $stRes = $conn->prepare("SELECT id, usuario_id, suscripcion_id FROM reservas WHERE horario_id = ? AND estado IN ('pendiente', 'confirmada') LIMIT 1");
-        $stRes->bind_param('i', $id);
-        $stRes->execute();
-        $reserva_vinculada = $stRes->get_result()->fetch_assoc();
-        $stRes->close();
 
         $susc_id_actual = $reserva_vinculada['suscripcion_id'] ?? null;
 
-        // Solo operamos si hay un alumno (reserva) vinculado a este horario
         if ($reserva_vinculada) {
             $r_id = (int)$reserva_vinculada['id'];
             $u_id = (int)$reserva_vinculada['usuario_id'];
 
-            if ($tipo === 'fijo' && empty($susc_id_actual)) {
-                // CASO A: De Extra a Fijo -> Creamos suscripción activa
+            // Taller o Fijo necesitan suscripción[cite: 10]
+            if (in_array($tipo, ['fijo', 'taller']) && empty($susc_id_actual)) {
                 $stS = $conn->prepare("INSERT INTO suscripciones (usuario_id, horario_id, fecha_inicio, activo) VALUES (?, ?, ?, 1)");
                 $stS->bind_param("iis", $u_id, $id, $fecha);
                 $stS->execute();
                 $susc_id_actual = $conn->insert_id;
                 $stS->close();
 
-                // Vinculamos la reserva a la nueva suscripción
                 $stUpR = $conn->prepare("UPDATE reservas SET suscripcion_id = ? WHERE id = ?");
                 $stUpR->bind_param('ii', $susc_id_actual, $r_id);
                 $stUpR->execute();
                 $stUpR->close();
 
             } elseif ($tipo === 'extra' && !empty($susc_id_actual)) {
-                // CASO B: De Fijo a Extra -> Desactivamos la suscripción y liberamos el horario_id
                 $fecha_ayer = date('Y-m-d', strtotime($fecha . ' -1 day'));
                 $stS = $conn->prepare("UPDATE suscripciones SET activo = 0, fecha_fin = ?, horario_id = NULL WHERE id = ?");
                 $stS->bind_param("si", $fecha_ayer, $susc_id_actual);
                 $stS->execute();
                 $stS->close();
                 
-                // Rompemos el vínculo en la reserva (pasa a ser individual)
                 $stUpR = $conn->prepare("UPDATE reservas SET suscripcion_id = NULL WHERE id = ?");
                 $stUpR->bind_param('i', $r_id);
                 $stUpR->execute();
@@ -151,13 +203,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // 2. Ejecutar la actualización normal del horario
-        $stU = $conn->prepare("UPDATE horarios SET dia_semana=?, fecha_especifica=?, hora=?, duracion_minutos=?, profesor_id=?, instrumento=?, tipo_turno=?, modalidad=? WHERE id=? LIMIT 1");
-        $stU->bind_param('sssiisssi', $dia_nombre, $fecha, $hora_inicio, $dur, $prof, $instr, $tipo, $mod, $id);
+        // 2. Ejecutar la actualización (Incluye fecha_fin y capacidad)[cite: 10]
+        $stU = $conn->prepare("UPDATE horarios SET dia_semana=?, fecha_especifica=?, fecha_fin=?, hora=?, duracion_minutos=?, profesor_id=?, instrumento=?, tipo_turno=?, modalidad=?, capacidad=?, observaciones=? WHERE id=? LIMIT 1");
+        
+        $stU->bind_param('ssssiisssisi', $dia_nombre, $fecha, $fecha_fin_update, $hora_inicio, $dur, $prof, $instr, $tipo, $mod, $cap, $observaciones, $id);
         
         if (!$stU->execute()) throw new Exception("Error al actualizar el horario.");
 
-        // --- NOTIFICAR AL PROFESOR DE LA EDICIÓN ---
+        // Notificación al profesor
         $id_sesion = (int)($_SESSION['user_id'] ?? 0);
         if ($id_sesion !== $prof) {
             $fecha_f = date('d/m', strtotime($fecha));
@@ -165,11 +218,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $msg_prof = "La administración ha modificado tu horario de $instr del $dia_nombre $fecha_f a las $hora_f hs.";
             enviarNotificacion($conn, $prof, $msg_prof, 'warning', 'mis-reservas.php');
         }
-        // ----------------------------------------------------
 
-        // Sincronizar fecha en reservas si el turno es extra
-        $st_res = $conn->prepare("UPDATE reservas SET fecha = ? WHERE horario_id = ? AND estado IN ('pendiente', 'confirmada')");
-        $st_res->bind_param('si', $fecha, $id);
+        // Sincronizar fecha e instrumento en reservas
+        if ($tiene_reserva) {
+            $st_res = $conn->prepare("UPDATE reservas SET fecha = ?, instrumento_reserva = ? WHERE horario_id = ? AND estado IN ('pendiente', 'confirmada')");
+            $st_res->bind_param('ssi', $fecha, $instr_reserva, $id);
+        } else {
+            $st_res = $conn->prepare("UPDATE reservas SET fecha = ? WHERE horario_id = ? AND estado IN ('pendiente', 'confirmada')");
+            $st_res->bind_param('si', $fecha, $id);
+        }
         $st_res->execute();
 
         $conn->commit();
@@ -225,9 +282,15 @@ require_once __DIR__ . '/header.php';
         <form method="post" id="formEditar" action="horarios-editar.php?id=<?= $id ?>&from=<?= urlencode($from) ?>">
             <div class="row">
                 <div>
-                    <label>Fecha Específica</label>
-                    <input type="date" class="input" name="fecha_especifica" required min="<?= $fecha_minima_habilitar ?>" value="<?= $_POST['fecha_especifica'] ?? $fecha_minima_habilitar ?>">
+                    <label>Fecha de Inicio</label>
+                    <input type="date" class="input" name="fecha_especifica" required min="<?= $fecha_minima_habilitar ?>" value="<?= $_POST['fecha_especifica'] ?? htmlspecialchars((string)$h['fecha_especifica']) ?>">
                 </div>
+
+                <div id="div_fecha_fin" style="display: <?= $h['tipo_turno'] === 'taller' ? 'block' : 'none' ?>;">
+                    <label>Fecha Fin (Taller)</label>
+                    <input type="date" class="input" name="fecha_fin" id="input_fecha_fin" min="<?= $fecha_minima_habilitar ?>" value="<?= $_POST['fecha_fin'] ?? htmlspecialchars((string)$h['fecha_fin']) ?>">
+                </div>
+
                 <div>
                     <label>Hora Inicio</label>
                     <input type="time" class="input" name="hora" id="inputHora" required value="<?= htmlspecialchars(substr((string)$h['hora'], 0, 5)) ?>">
@@ -247,10 +310,18 @@ require_once __DIR__ . '/header.php';
                     </select>
                 </div>
                 <div>
-                    <label>Instrumento</label>
-                    <select name="instrumento" id="instrumento" class="form-control" required>
-    <option value="">Seleccione un profesor primero...</option>
-</select>
+                    <?php if ($tiene_reserva): ?>
+                        <label>Instrumento del Alumno (Reserva)</label>
+                        <select name="instrumento_reserva" id="instrumento" class="input" required>
+                            <!-- Llenado por JS -->
+                        </select>
+                        <small style="color:#9ca3af; font-size: 10px; margin-top: 4px; display: block; line-height: 1.2; text-transform: none;">El horario ya está reservado. Estás editando el instrumento del alumno.</small>
+                    <?php else: ?>
+                        <label>Instrumentos (Haz clic para elegir varios)</label>
+                        <div id="contenedor_instrumentos" style="display: flex; flex-wrap: wrap; gap: 15px; margin-top: 8px; padding: 12px; border: 1px solid rgba(255,255,255,.2); border-radius: 10px; background: #1f2937; color: white;">
+                            <!-- Llenado por JS -->
+                        </div>
+                    <?php endif; ?>
                 </div>
                 <div>
                     <label>Modalidad</label>
@@ -262,14 +333,21 @@ require_once __DIR__ . '/header.php';
                 </div>
                 <div>
                     <label>Tipo de Turno</label>
-                    <select name="tipo_turno" class="input">
+                    <select name="tipo_turno" id="tipo_turno" class="input" onchange="gestionarTipoTurno()">
                         <option value="fijo" <?= $h['tipo_turno'] === 'fijo' ? 'selected' : '' ?>>Fijo (Semanal)</option>
                         <option value="extra" <?= $h['tipo_turno'] === 'extra' ? 'selected' : '' ?>>Extra (Una vez)</option>
+                        <option value="taller" <?= $h['tipo_turno'] === 'taller' ? 'selected' : '' ?>>Taller (Clase Finita)</option>
                     </select>
                 </div>
-                <div>
-                    <label>Capacidad</label>
-                    <input type="number" class="input" value="<?= (int)$h['capacidad'] ?>" readonly style="opacity: 0.6;">
+                
+                <div id="div_capacidad" style="display: <?= $h['tipo_turno'] === 'taller' ? 'block' : 'none' ?>;">
+                    <label>Cupos (Max. Alumnos)</label>
+                    <input type="number" name="capacidad" id="input_capacidad" class="input" value="<?= (int)$h['capacidad'] ?>" min="1" required>
+                </div>
+                
+                <div id="div_observaciones" style="display: <?= $h['tipo_turno'] === 'taller' ? 'block' : 'none' ?>; grid-column: 1 / -1;">
+                    <label>Descripción / Observaciones (Taller)</label>
+                    <textarea name="observaciones" id="input_observaciones" class="input" rows="2"><?= htmlspecialchars($_POST['observaciones'] ?? (string)($h['observaciones'] ?? '')) ?></textarea>
                 </div>
             </div>
 
@@ -283,24 +361,117 @@ require_once __DIR__ . '/header.php';
 
 <script>
 const profesores = <?= json_encode($profesores_data) ?>;
-const seleccionadoAnterior = "<?= htmlspecialchars((string)$h['instrumento']) ?>";
 const H_APERTURA = "<?= $h_apertura ?>";
 const H_CIERRE = "<?= $h_cierre ?>";
+const tieneReserva = <?= $tiene_reserva ? 'true' : 'false' ?>;
+const arrayInstrumentosHorario = <?= json_encode(array_map('trim', explode(',', $h['instrumento'] ?? ''))) ?>;
+const instReservaGuardado = "<?= htmlspecialchars((string)($reserva_vinculada['instrumento_reserva'] ?? '')) ?>";
+const inputFechaInicio = document.getElementById('fecha_especifica') || document.querySelector('input[name="fecha_especifica"]');
+const inputFechaFin = document.getElementById('input_fecha_fin');
+
+if (inputFechaInicio && inputFechaFin) {
+    inputFechaFin.addEventListener('change', function() {
+        if (!inputFechaInicio.value || !this.value) return;
+
+        // Añadimos T00:00:00 para evitar desfasajes por la zona horaria
+        const dateInicio = new Date(inputFechaInicio.value + 'T00:00:00');
+        const dateFin = new Date(this.value + 'T00:00:00');
+
+        if (dateInicio.getDay() !== dateFin.getDay()) {
+            const diasSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+            const diaCorrecto = diasSemana[dateInicio.getDay()];
+            
+            alert(`Para un Taller, la Fecha de Fin debe caer el mismo día de la semana.\n\nPor favor, selecciona un ${diaCorrecto}.`);
+            this.value = ''; // Borramos la fecha incorrecta
+        }
+    });
+
+    // Si cambian la fecha de inicio, borramos la fecha fin para obligarlos a elegir de nuevo
+    inputFechaInicio.addEventListener('change', function() {
+        inputFechaFin.value = '';
+    });
+}
 
 function actualizarInstrumentos() {
     const profId = document.getElementById('profesor_id').value;
-    const selectInstr = document.getElementById('instrumento');
-    selectInstr.innerHTML = '';
     const prof = profesores.find(p => p.id == profId);
-    if (prof && prof.instrumentos) {
-        prof.instrumentos.forEach(instr => {
-            if(instr) {
-                const opt = document.createElement('option');
-                opt.value = instr; opt.textContent = instr;
-                if(instr === seleccionadoAnterior) opt.selected = true;
-                selectInstr.appendChild(opt);
-            }
-        });
+    
+    if (tieneReserva) {
+        // SELECTOR ÚNICO
+        const selectInstr = document.getElementById('instrumento');
+        if(!selectInstr) return;
+        selectInstr.innerHTML = '';
+        
+        if (prof && prof.instrumentos) {
+            prof.instrumentos.forEach(instr => {
+                if(instr) {
+                    const opt = document.createElement('option');
+                    opt.value = instr; 
+                    opt.textContent = instr;
+                    if(instr === instReservaGuardado) opt.selected = true;
+                    selectInstr.appendChild(opt);
+                }
+            });
+        }
+    } else {
+        // CHECKBOXES MÚLTIPLES
+        const divInstr = document.getElementById('contenedor_instrumentos');
+        if(!divInstr) return;
+        divInstr.innerHTML = '';
+        
+        if (prof && prof.instrumentos) {
+            prof.instrumentos.forEach(instr => {
+                if(instr) {
+                    const wrapper = document.createElement('label');
+                    wrapper.style.display = 'flex';
+                    wrapper.style.alignItems = 'center';
+                    wrapper.style.gap = '5px';
+                    wrapper.style.cursor = 'pointer';
+                    wrapper.style.color = '#fff';
+                    wrapper.style.fontSize = '14px';
+                    wrapper.style.textTransform = 'none'; // Para que no se ponga en mayúsculas como los labels principales
+                    wrapper.style.letterSpacing = '0';
+                    wrapper.style.fontWeight = 'normal';
+
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.name = 'instrumento[]';
+                    cb.value = instr;
+                    
+                    if(arrayInstrumentosHorario.includes(instr)) cb.checked = true;
+
+                    const texto = document.createTextNode(instr);
+                    
+                    wrapper.appendChild(cb);
+                    wrapper.appendChild(texto);
+                    divInstr.appendChild(wrapper);
+                }
+            });
+        }
+    }
+}
+
+function gestionarTipoTurno() {
+    const tipo = document.getElementById('tipo_turno').value;
+    const divFechaFin = document.getElementById('div_fecha_fin');
+    const inputFechaFin = document.getElementById('input_fecha_fin');
+    const divCapacidad = document.getElementById('div_capacidad');
+    const inputCapacidad = document.getElementById('input_capacidad');
+    const divObservaciones = document.getElementById('div_observaciones');
+    const inputObservaciones = document.getElementById('input_observaciones');
+    
+    if (tipo === 'taller') {
+        divFechaFin.style.display = 'block';
+        inputFechaFin.setAttribute('required', 'required');
+        divCapacidad.style.display = 'block';
+        divObservaciones.style.display = 'block';
+    } else {
+        divFechaFin.style.display = 'none';
+        inputFechaFin.removeAttribute('required');
+        divCapacidad.style.display = 'none';
+        inputCapacidad.value = '1';
+        divObservaciones.style.display = 'none';
+        inputObservaciones.value = '';
     }
 }
 
@@ -312,5 +483,8 @@ document.getElementById('formEditar').addEventListener('submit', function(e) {
     }
 });
 
-document.addEventListener('DOMContentLoaded', actualizarInstrumentos);
-</script>
+document.addEventListener('DOMContentLoaded', function() {
+    actualizarInstrumentos();
+    gestionarTipoTurno();
+});
+</script>

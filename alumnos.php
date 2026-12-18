@@ -97,67 +97,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['asignar_clase'])) {
         }
 
         // 1. VALIDACIÓN INTEGRAL DE CONFLICTOS
-        $sql_check = "SELECT h.id, h.profesor_id, h.modalidad, h.instrumento, h.hora, h.duracion_minutos, h.tipo_turno, h.fecha_especifica,
-                             r.usuario_id, 
-                             p.nombre AS prof_nombre
+        $sql_check = "SELECT h.id, h.profesor_id, h.modalidad, h.instrumento, h.hora, h.duracion_minutos, h.tipo_turno, h.fecha_especifica, p.nombre AS prof_nombre
                       FROM horarios h
-                      LEFT JOIN reservas r ON h.id = r.horario_id AND r.estado IN ('pendiente', 'confirmada')
                       LEFT JOIN profesores p ON h.profesor_id = p.id
                       WHERE h.activo = 1 
                       AND h.dia_semana = ? 
                       AND (
-                          (? = 'extra' AND (
-                              (h.tipo_turno = 'extra' AND h.fecha_especifica = ?) 
-                              OR (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?)
-                          ))
+                          (? = 'extra' AND ((h.tipo_turno = 'extra' AND h.fecha_especifica = ?) OR (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?)))
                           OR 
-                          (? = 'fijo' AND (
-                              (h.tipo_turno = 'extra' AND h.fecha_especifica >= ?) 
-                              OR (h.tipo_turno = 'fijo')
-                          ))
+                          (? = 'fijo' AND ((h.tipo_turno = 'extra' AND h.fecha_especifica >= ?) OR (h.tipo_turno = 'fijo')))
                       )
-                      AND (
-                          -- Caso A: Una clase existente empieza antes de que termine la nueva Y termina después de que empiece la nueva
-                          (h.hora < ? AND ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) > ?)
-                          OR 
-                          -- Caso B: La nueva clase empieza antes de que termine una existente Y termina después de que empiece la existente
-                          (? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ? > h.hora)
-                      )";
+                      AND (? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ADDTIME(?, SEC_TO_TIME(? * 60)) > h.hora)";
 
         $stmt_check = $conn->prepare($sql_check);
-        
-        $stmt_check->bind_param("ssssssssss", 
-            $dia_nombre, $tipo_turno, $fecha, $fecha, $tipo_turno, $fecha, $hora_fin, $hora_inicio, $hora_inicio, $hora_fin       
+        $stmt_check->bind_param("ssssssiss", 
+            $dia_nombre, 
+            $tipo_turno, $fecha, $fecha, 
+            $tipo_turno, $fecha, 
+            $hora_inicio, $hora_inicio, $duracion
         );
         $stmt_check->execute();
         $res_check = $stmt_check->get_result();
 
-        while ($conflict = $res_check->fetch_assoc()) {
-            $inicio_f = date('H:i', strtotime($conflict['hora']));
-            $dur_c = (int)$conflict['duracion_minutos'];
-            $fin_f = date('H:i', strtotime("+{$dur_c} minutes", strtotime($conflict['hora'])));
-            $rango = "{$inicio_f} a {$fin_f}";
-            
-            $instr_c = htmlspecialchars($conflict['instrumento'] ?? 'Clase');
-            $prof_c = htmlspecialchars($conflict['prof_nombre'] ?? 'Otro profesor');
-            $es_fijo_conflicto = ($conflict['tipo_turno'] === 'fijo');
-            $fecha_conflicto = $conflict['fecha_especifica'];
+        $presenciales_simultaneos = 0;
 
-            $detalle_fecha = $es_fijo_conflicto ? "en su turno recurrente" : "el día " . date('d/m', strtotime($fecha_conflicto));
+while ($conflict = $res_check->fetch_assoc()) {
+    $h_ini_c = strtotime($conflict['hora']);
+    $h_fin_c = strtotime($conflict['hora']) + ($conflict['duracion_minutos'] * 60);
+    $nueva_ini = strtotime($hora_inicio);
+    $nueva_fin = strtotime($hora_inicio) + ($duracion * 60);
 
-            // ¡Corrección del mensaje! 
-            if ((int)$conflict['profesor_id'] === $profesor_logueado_id) {
-                throw new Exception("TÚ ya tienes una clase de {$instr_c} dictándose {$detalle_fecha} de {$rango}.");
-            }
-
-            if (isset($conflict['usuario_id']) && (int)$conflict['usuario_id'] === $alumno_id) {
-                throw new Exception("EL ALUMNO ya tiene clase de {$instr_c} con {$prof_c} {$detalle_fecha} de {$rango}.");
-            }
-
-            if (strtolower($modalidad) === 'presencial' && strtolower((string)$conflict['modalidad']) === 'presencial') {
-                throw new Exception("La sala presencial ya está ocupada {$detalle_fecha} de {$rango} por el profesor {$prof_c}.");
-            }
+    if ($nueva_ini < $h_fin_c && $nueva_fin > $h_ini_c) {
+        $inicio_f = date('H:i', $h_ini_c);
+        $fin_f = date('H:i', $h_fin_c);
+        
+        // Bloqueos individuales que sí deben frenar al instante
+        if ((int)$conflict['profesor_id'] === $profesor_logueado_id) {
+            throw new Exception("TÚ ya tienes una clase de {$inicio_f} a {$fin_f} hs.");
         }
+        if (isset($conflict['usuario_id']) && (int)$conflict['usuario_id'] === $alumno_id) {
+            throw new Exception("EL ALUMNO ya tiene clase de {$inicio_f} a {$fin_f} hs.");
+        }
+        
+        // Conteo acumulativo para el salón presencial
+        if (strtolower($modalidad) === 'presencial' && strtolower((string)$conflict['modalidad']) === 'presencial') {
+            $presenciales_simultaneos++;
+        }
+    }
+}
 
         // 2. CREACIÓN DEL HORARIO
         $sql_h = "INSERT INTO horarios (profesor_id, dia_semana, hora, duracion_minutos, instrumento, tipo_turno, fecha_especifica, modalidad, capacidad, reservas_actuales, activo) 
@@ -172,6 +159,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['asignar_clase'])) {
         $_POST['fecha_seleccionada'] = $fecha;
         $_POST['observaciones'] = $observaciones; 
         $_POST['alumno_id'] = $alumno_id; 
+        $_POST['instrumento_elegido'] = $instrumento;
 
         if ($tipo_turno === 'fijo') {
             require 'procesar-suscripcion.php';
@@ -219,198 +207,153 @@ $alumnos = $db->fetchAll("SELECT id, nombre, apellido, email, telefono, avatar, 
     <title>Gestión de Alumnos - Anima</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-    :root {
-        --bg-color: #131527; 
-        --bg-darker: #0d101b;
-        --glass-bg: rgba(255, 255, 255, 0.05); 
-        --glass-border: rgba(255, 255, 255, 0.12); 
-        --text: #f8fafc; 
-        --muted: #cbd5e1; 
-        --text-dim: #94a3b8;
-        --accent: #8b5cf6; 
-        --accent-glow: rgba(139, 92, 246, 0.5);
-        --gradient-primary: linear-gradient(135deg, #8b5cf6, #6d28d9);
-        --success: #4ade80; 
-        --error: #f87171;
-        --radius: 24px;
-    }
+:root {
+    --bg-color: #efe4d5;
+    --bg-darker: #e3d5c1;
+    --glass-bg: rgba(255, 255, 255, 0.5);
+    --glass-border: rgba(61, 74, 54, 0.2);
+    --text: #3d4a36;
+    --muted: #6b7562;
+    --text-dim: #6b7562;
+    --accent: #9ac26b;
+    --accent-glow: rgba(154, 194, 107, 0.4);
+    --gradient-primary: linear-gradient(135deg, #4a5741, #3d4a36);
+    --radius: 24px;
+}
 
-    * { box-sizing: border-box; }
+* { box-sizing: border-box; }
 
-    body {
-        background: 
-            radial-gradient(circle at 15% 20%, rgba(139, 92, 246, 0.25) 0%, transparent 45%), 
-            radial-gradient(circle at 85% 70%, rgba(109, 40, 217, 0.25) 0%, transparent 45%), 
-            linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
-        background-attachment: fixed;
-        color: var(--text);
-        font-family: 'Inter', sans-serif;
-        margin: 0;
-        padding-bottom: 50px;
-        min-height: 100vh;
-    }
+body {
+    background: 
+        radial-gradient(circle at 15% 20%, rgba(154, 194, 107, 0.15) 0%, transparent 45%), 
+        radial-gradient(circle at 85% 70%, rgba(212, 184, 149, 0.15) 0%, transparent 45%), 
+        linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
+    background-attachment: fixed;
+    color: var(--text);
+    font-family: 'Inter', sans-serif;
+    margin: 0;
+    padding-bottom: 40px;
+    min-height: 100vh;
+}
 
-    .particles { position: fixed; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none;}
-    .particle { position: absolute; background: rgba(255, 255, 255, 0.1); border-radius: 50%; box-shadow: 0 0 12px rgba(139, 92, 246, 0.4); }
-    .particle:nth-child(1) { width: 5px; height: 5px; top: 20%; left: 10%; animation: float 15s infinite linear; }
-    .particle:nth-child(2) { width: 7px; height: 7px; top: 60%; left: 85%; animation: float 18s infinite linear reverse; }
-    .particle:nth-child(3) { width: 4px; height: 4px; top: 80%; left: 15%; animation: float 12s infinite linear; }
-    .particle:nth-child(4) { width: 6px; height: 6px; top: 30%; left: 90%; animation: float 20s infinite linear reverse; }
-    @keyframes float { 0%, 100% { transform: translateY(0) translateX(0); } 50% { transform: translateY(-20px) translateX(20px); } }
+.particles { position: fixed; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+.particle { position: absolute; color: #6b8f47; opacity: 0.9; user-select: none; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.08)); }
 
-    .container { max-width: 1200px; margin: 40px auto; padding: 0 20px; }
-    
-    #pageAlert { display: none; background: rgba(74, 222, 128, 0.15); color: var(--success); padding: 15px; border-radius: 15px; border: 1px solid rgba(74, 222, 128, 0.3); margin-bottom: 20px; text-align: center; font-weight: 700; backdrop-filter: blur(10px); }
+.container { max-width: 1200px; margin: 40px auto; padding: 0 20px; }
 
- 
-    .search-container { position: relative; max-width: 400px; margin-bottom: 30px; }
-    .search-container i { position: absolute; left: 16px; top: 16px; color: var(--text-dim); }
-    .search-input { width: 100%; background: rgba(0,0,0,0.2); border: 1px solid var(--glass-border); padding: 14px 14px 14px 45px; border-radius: 20px; color: white; font-size: 15px; outline: none; transition: 0.3s; backdrop-filter: blur(10px); }
-    .search-input:focus { border-color: var(--accent); background: rgba(255, 255, 255, 0.05); box-shadow: 0 0 15px rgba(139, 92, 246, 0.3); }
+#pageAlert { display: none; background: rgba(154, 194, 107, 0.2); color: var(--text); padding: 15px; border-radius: 15px; border: 1px solid rgba(154, 194, 107, 0.4); margin-bottom: 20px; text-align: center; font-weight: 700; backdrop-filter: blur(10px); }
 
-    /* TARJETA DE ALUMNO  */
-    .student-card { 
-        background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: var(--radius); 
-        padding: 30px; margin-bottom: 25px; display: grid; 
-        grid-template-columns: 100px 1fr 1fr auto; 
-        gap: 25px; align-items: center; backdrop-filter: blur(20px); 
-        transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
-        box-shadow: 0 15px 35px rgba(0,0,0,0.3);
-    }
-    .student-card:hover { 
-        transform: translateY(-5px); 
-        border-color: rgba(139, 92, 246, 0.4); 
-        box-shadow: 0 20px 40px rgba(0,0,0,0.4), 0 0 20px rgba(139, 92, 246, 0.1); 
-    }
+.search-container { position: relative; max-width: 400px; margin-bottom: 30px; }
+.search-container i { position: absolute; left: 16px; top: 16px; color: var(--text-dim); }
+.search-input { width: 100%; background: rgba(255, 255, 255, 0.7); border: 1px solid var(--glass-border); padding: 14px 14px 14px 45px; border-radius: 20px; color: var(--text); font-size: 15px; outline: none; transition: 0.3s; backdrop-filter: blur(10px); }
+.search-input:focus { border-color: var(--accent); background: rgba(255, 255, 255, 0.9); box-shadow: 0 0 15px rgba(154, 194, 107, 0.3); }
 
-    .student-card > * { min-width: 0; }
-    .avatar-img, .no-avatar { width: 100px; height: 100px; border-radius: 25px; object-fit: cover; box-shadow: 0 5px 15px rgba(0,0,0,0.3); }
-    .no-avatar { background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; font-size: 2.5rem; font-weight: 800; text-shadow: 0 2px 5px rgba(0,0,0,0.3); color: #fff; }
-    
-    .info-main h3 { margin: 0 0 8px 0; font-size: 1.5rem; font-weight: 900; color: #fff; }
-    .info-contact { font-size: 14px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
-    .info-contact span { display: flex; align-items: center; gap: 8px; color: var(--text-dim); }
-    .info-contact i { color: var(--accent); }
-    .info-contact b { color: #fff; font-weight: 600; }
+.student-card { 
+    background: var(--glass-bg); border: 1px solid var(--glass-border); border-radius: var(--radius); 
+    padding: 30px; margin-bottom: 25px; display: grid; 
+    grid-template-columns: 100px 1fr 1fr auto; 
+    gap: 25px; align-items: center; backdrop-filter: blur(20px); 
+    transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
+    box-shadow: 0 15px 35px rgba(0,0,0,0.05);
+}
+.student-card:hover { 
+    transform: translateY(-5px); 
+    border-color: var(--accent); 
+    box-shadow: 0 20px 40px rgba(0,0,0,0.05); 
+}
 
-    /* SELECTOR DE NIVEL */
-    .level-container { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-    .level-select { background: rgba(0,0,0,0.3); color: #fff; border: 1px solid var(--glass-border); padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 600; width: 130px; outline: none; transition: 0.3s; }
-    .level-select:focus { border-color: var(--accent); }
-    .level-select option { background: var(--bg-darker); }
-    
-    .btn-save-level { background: rgba(255,255,255,0.1); border: 1px solid var(--glass-border); color: #fff; width: 34px; height: 34px; border-radius: 10px; cursor: pointer; transition: 0.3s; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-    .btn-save-level:hover { background: rgba(74, 222, 128, 0.2); border-color: var(--success); color: var(--success); }
-    .level-feedback { font-size: 11px; color: var(--success); font-weight: 800; opacity: 0; transition: opacity 0.3s ease; white-space: nowrap; text-shadow: 0 0 5px rgba(74,222,128,0.5); }
+.student-card > * { min-width: 0; }
+.avatar-img, .no-avatar { width: 100px; height: 100px; border-radius: 25px; object-fit: cover; box-shadow: 0 5px 15px rgba(0,0,0,0.1); }
+.no-avatar { background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; font-size: 2.5rem; font-weight: 800; color: #efe4d5; }
 
-    /* HISTORIAL MINIATURA */
-    .reservas-wrapper { 
-        background: rgba(0,0,0,0.2); border-radius: 18px; padding: 15px; 
-        border: 1px solid var(--glass-border); min-height: 120px; max-height: 160px; 
-        overflow-y: auto; font-size: 12px; 
-    }
-    .reservas-wrapper::-webkit-scrollbar { width: 5px; }
-    .reservas-wrapper::-webkit-scrollbar-track { background: transparent; }
-    .reservas-wrapper::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.4); border-radius: 10px; }
-    
-    .reserva-item { padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 13px; color: var(--muted); display: flex; align-items: center; flex-wrap: wrap; gap: 5px;}
-    .reserva-item:last-child { border-bottom: none; }
-    .res-prof { color: #fff; font-weight: 700; }
-    
-    .res-type { font-size: 9px; font-weight: 900; padding: 3px 6px; border-radius: 6px; text-transform: uppercase; margin-right: 4px; letter-spacing: 0.5px; }
-    .type-fijo { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.3); } 
-    .type-extra { background: rgba(14, 165, 233, 0.2); color: #7dd3fc; border: 1px solid rgba(14, 165, 233, 0.3); }
+.info-main h3 { margin: 0 0 8px 0; font-size: 1.5rem; font-weight: 900; color: var(--text); }
+.info-contact { font-size: 14px; color: var(--text); display: flex; flex-direction: column; gap: 6px; }
+.info-contact span { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.info-contact i { color: var(--accent); }
+.info-contact b { color: var(--text); font-weight: 600; }
 
-    /* BOTÓN ASIGNAR */
-    .btn-add-class { 
-        background: var(--gradient-primary); color: #fff; border: none; 
-        padding: 14px 20px; border-radius: 14px; font-weight: 800; cursor: pointer; 
-        font-size: 12px; transition: 0.3s; white-space: nowrap; 
-        box-shadow: 0 8px 20px var(--accent-glow); text-transform: uppercase; letter-spacing: 0.5px;
-    }
-    .btn-add-class:hover { transform: translateY(-3px); box-shadow: 0 12px 25px rgba(139, 92, 246, 0.7); }
+.level-container { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.level-select { background: rgba(255, 255, 255, 0.7); color: var(--text); border: 1px solid var(--glass-border); padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 600; width: 130px; outline: none; transition: 0.3s; }
+.level-select:focus { border-color: var(--accent); }
+.level-select option { background: var(--bg-color); }
 
-    /* MODAL DE ASIGNACIÓN */
-    .modal { display: none; position: fixed; z-index: 2000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.75); backdrop-filter: blur(15px);align-items: center; justify-content: center; }
-    .modal-content { background: var(--bg-darker); margin: 5% auto; padding: 35px; border-radius: var(--radius); width: 95%; max-width: 550px; border: 1px solid var(--glass-border); box-shadow: 0 30px 60px rgba(0,0,0,0.6), 0 0 40px rgba(139, 92, 246, 0.15); }
-    .modal-alert { display: none; background: rgba(239, 68, 68, 0.15); color: var(--error); padding: 15px; border-radius: 15px; margin-bottom: 20px; border: 1px solid rgba(239, 68, 68, 0.3); text-align: center; font-weight: 700; font-size: 14px; }
-    
-    .input-group { margin-bottom: 20px; }
-    .input-group label { display: block; font-size: 11px; color: var(--text-dim); text-transform: uppercase; font-weight: 800; margin-bottom: 8px; letter-spacing: 0.5px; }
-    
+.btn-save-level { background: rgba(255,255,255,0.7); border: 1px solid var(--glass-border); color: var(--text); width: 34px; height: 34px; border-radius: 10px; cursor: pointer; transition: 0.3s; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.btn-save-level:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.level-feedback { font-size: 11px; color: var(--accent); font-weight: 800; opacity: 0; transition: opacity 0.3s ease; white-space: nowrap; }
+
+.reservas-wrapper { 
+    background: rgba(255, 255, 255, 0.4); border-radius: 18px; padding: 15px; 
+    border: 1px solid var(--glass-border); min-height: 120px; max-height: 160px; 
+    overflow-y: auto; font-size: 12px; 
+}
+.reservas-wrapper::-webkit-scrollbar { width: 5px; }
+.reservas-wrapper::-webkit-scrollbar-track { background: transparent; }
+.reservas-wrapper::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 10px; }
+
+.reserva-item { padding: 10px 0; border-bottom: 1px solid rgba(61, 74, 54, 0.1); font-size: 13px; color: var(--text); display: flex; align-items: center; flex-wrap: wrap; gap: 5px;}
+.reserva-item:last-child { border-bottom: none; }
+.res-prof { color: var(--text); font-weight: 700; }
+
+.res-type { font-size: 9px; font-weight: 900; padding: 3px 6px; border-radius: 6px; text-transform: uppercase; margin-right: 4px; letter-spacing: 0.5px; }
+.type-fijo { background: rgba(154, 194, 107, 0.3); color: var(--text); border: 1px solid rgba(154, 194, 107, 0.5); }
+.type-extra { background: rgba(212, 184, 149, 0.4); color: var(--text); border: 1px solid rgba(212, 184, 149, 0.6); }
+
+.btn-add-class { 
+    background: var(--gradient-primary); color: #efe4d5; border: none; 
+    padding: 14px 20px; border-radius: 14px; font-weight: 800; cursor: pointer; 
+    font-size: 12px; transition: 0.3s; white-space: nowrap; 
+    box-shadow: 0 8px 20px rgba(61, 74, 54, 0.3); text-transform: uppercase; letter-spacing: 0.5px;
+}
+.btn-add-class:hover { transform: translateY(-3px); box-shadow: 0 12px 25px rgba(61, 74, 54, 0.4); }
+
+.modal { display: none; position: fixed; z-index: 2000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); backdrop-filter: blur(15px); align-items: center; justify-content: center; }
+.modal-content { background: var(--bg-color); margin: 5% auto; padding: 35px; border-radius: var(--radius); width: 95%; max-width: 550px; border: 1px solid var(--glass-border); box-shadow: 0 30px 60px rgba(0,0,0,0.1); }
+.modal-alert { display: none; background: rgba(239, 68, 68, 0.15); color: #b91c1c; padding: 15px; border-radius: 15px; margin-bottom: 20px; border: 1px solid rgba(239, 68, 68, 0.3); text-align: center; font-weight: 700; font-size: 14px; }
+
+.input-group { margin-bottom: 20px; }
+.input-group label { display: block; font-size: 11px; color: var(--text); text-transform: uppercase; font-weight: 800; margin-bottom: 8px; letter-spacing: 0.5px; }
+
 .input-style, .input {
-    width: 100%;
-    padding: 12px 16px;
-    border-radius: 12px;
-    border: 1px solid var(--glass-border);
-    background: rgba(0, 0, 0, 0.4);
-    color: #fff;
-    font-size: 0.95rem;
-    font-family: inherit;
-    outline: none;
-    transition: 0.3s ease;
-    appearance: none;
+    width: 100%; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--glass-border);
+    background: rgba(255, 255, 255, 0.7); color: var(--text); font-size: 0.95rem; font-family: inherit;
+    outline: none; transition: 0.3s ease; appearance: none;
 }
 
 select.input-style, select.input {
-    cursor: pointer;
-    padding-right: 40px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%238b5cf6'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 12px center;
-    background-size: 16px;
+    cursor: pointer; padding-right: 40px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%233d4a36'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 12px center; background-size: 16px;
 }
 
-.input-style option, .input option {
-    background-color: #1a1c2e; 
-    color: #fff;
-    padding: 10px;
-}
-input[type="date"]::-webkit-calendar-picker-indicator,
-input[type="time"]::-webkit-calendar-picker-indicator {
-    filter: invert(45%) sepia(90%) saturate(1500%) hue-rotate(230deg) brightness(100%) contrast(100%);
-    cursor: pointer;
-}
+.input-style option, .input option { background-color: var(--bg-color); color: var(--text); padding: 10px; }
 
-.input-style:focus, .input:focus {
-    border-color: var(--accent);
-    background-color: rgba(255, 255, 255, 0.05);
-    box-shadow: 0 0 10px rgba(139, 92, 246, 0.2);
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+textarea.input-style { resize: none; height: 90px; }
+
+@media (max-width: 1024px) {
+    .student-card { grid-template-columns: 80px 1fr; }
+    .reservas-wrapper { grid-column: span 2; }
+    .btn-add-class { grid-column: span 2; width: 100%; text-align: center; justify-content: center; display: flex; }
 }
 
-input[type="text"].input, 
-input[type="email"].input, 
-input[type="number"].input,
-textarea.input {
-    background-image: none !important;
+@media (max-width: 768px) {
+    .student-card { grid-template-columns: 70px 1fr; gap: 15px; padding: 20px; }
+    .avatar-img, .no-avatar { width: 70px; height: 70px; border-radius: 18px; font-size: 1.8rem; }
+    .info-main h3 { font-size: 1.2rem; }
+    .info-contact { font-size: 12px; }
+    .reservas-wrapper { grid-column: span 2; max-height: 140px; }
+    .btn-add-class { grid-column: span 2; width: 100%; text-align: center; font-size: 12px; }
 }
-    
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
-    textarea.input-style { resize: none; height: 90px; }
 
-    /* RESPONSIVE */
-    @media (max-width: 1024px) {
-        .student-card { grid-template-columns: 80px 1fr; }
-        .reservas-wrapper { grid-column: span 2; }
-        .btn-add-class { grid-column: span 2; width: 100%; text-align: center; justify-content: center; display: flex; }
-    }
+[style*="color: #fff"], [style*="color: #cbd5e1"], [style*="color: #94a3b8"], [style*="color: white"],
+[style*="color:#fff"], [style*="color:#cbd5e1"], [style*="color:#94a3b8"], [style*="color:white"] {
+    color: var(--text) !important;
+}
 
-    @media (max-width: 768px) {
-        .student-card { grid-template-columns: 70px 1fr; gap: 15px; padding: 20px; }
-        .avatar-img, .no-avatar { width: 70px; height: 70px; border-radius: 18px; font-size: 1.8rem; }
-        .info-main h3 { font-size: 1.2rem; }
-        .info-contact { font-size: 12px; }
-        .reservas-wrapper { grid-column: span 2; max-height: 140px; }
-        .btn-add-class { grid-column: span 2; width: 100%; text-align: center; font-size: 12px; }
-        .level-container { flex-wrap: wrap; gap: 8px; }
-        .level-select { width: 100%; }
-        .modal { padding: 10px; } 
-        .modal-content { margin: 0; max-height: 90vh; overflow-y: auto; padding: 25px; }
-        .input-group { margin-bottom: 15px; }
-        .input-style { padding: 12px; font-size: 13px; }
-        textarea.input-style { height: 70px; }
-        .grid-2 { grid-template-columns: 1fr; gap: 15px; } 
-    }
+[style*="background: rgba(0,0,0"], [style*="background: rgba(0, 0, 0"] {
+    background: rgba(255,255,255,0.4) !important;
+    border: 1px solid var(--glass-border) !important;
+}
 </style>
 </head>
 <body>
@@ -677,4 +620,4 @@ function h(str) {
 
 <?php function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); } ?>
 </body>
-</html>
+</html>

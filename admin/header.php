@@ -38,14 +38,30 @@ $current = basename($_SERVER['PHP_SELF'] ?? '');
 
 <style>
 :root {
-    --bg: #0b1220;
-    --bg2: #070b14;
-    --card-bg: rgba(255, 255, 255, 0.03);
-    --border: rgba(255, 255, 255, 0.08);
-    --text: #f3f4f6;
-    --muted: #9ca3af;
-    --accent: #4f46e5;
-    --danger: #991b1b; 
+    /* 1. Fondo principal: Pasamos de un negro azulado (#0b1220) a un azul pizarra suave (#1e213d) */
+    --bg: #1e213d; 
+    
+    /* 2. Fondo secundario: Un tono un poco más profundo para dar contraste */
+    --bg2: #16192a; 
+    
+    /* 3. Tarjetas: Un poco más visibles sobre el nuevo fondo */
+    --card-bg: rgba(255, 255, 255, 0.06); 
+    
+    /* 4. Bordes: Un poquito más definidos */
+    --border: rgba(255, 255, 255, 0.12); 
+    
+    /* 5. Texto principal: Un blanco un poco más suave */
+    --text: #f8fafc; 
+    
+    /* 6. Texto atenuado: Más claro para que se lea mejor sobre el nuevo fondo */
+    --muted: #cbd5e1; 
+    
+    /* 7. Color de Acento: Pasamos de #4f46e5 a #8b5cf6 (un violeta/azul más brillante) */
+    --accent: #8b5cf6; 
+    
+    /* 8. Peligro: Un rojo más suave que no contraste tan agresivamente */
+    --danger: #dc2626; 
+    
     --radius: 14px;
 }
 
@@ -219,7 +235,7 @@ body {
             <span class="name"><?= htmlspecialchars($user_name) ?></span>
             <span class="email"><?= htmlspecialchars($user_email) ?></span>
         </div>
-        <a href="/web_turnos/dashboard.php" class="btn-top btn-vista">Vista alumno</a>
+        <a href="/dashboard.php" class="btn-top btn-vista">Vista alumno</a>
         <a href="../logout.php" class="btn-top btn-salir">Salir</a>
     </div>
 </header>
@@ -240,4 +256,4 @@ body {
     </a>
 </nav>
 
-<main class="main-content">
+<main class="main-content">

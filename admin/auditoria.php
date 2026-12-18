@@ -3,6 +3,9 @@ declare(strict_types=1);
 require_once __DIR__ . '/auth.php';
 require_admin();
 
+$db = Database::getInstance();
+$conn = $db->getConnection();
+
 // 1. Incluir la cabecera del admin
 $headerPath = dirname(__FILE__) . '/header.php';
 if (file_exists($headerPath)) {
@@ -29,15 +32,12 @@ if (isset($user_id_sesion) && $user_id_sesion > 0) {
 
 // 4. Consulta de Auditoría
 $sql_audit = "SELECT 
-                n.id, 
-                n.mensaje, 
-                n.tipo, 
-                n.creado_en, 
-                u.nombre as usuario_nombre,
-                u.rol as usuario_rol,
-                u.avatar as usuario_avatar
+                n.id, n.mensaje, n.tipo, n.creado_en, 
+                receptor.nombre as receptor_nombre, receptor.rol as receptor_rol, receptor.avatar as receptor_avatar,
+                emisor.nombre as emisor_nombre, emisor.rol as emisor_rol, emisor.avatar as emisor_avatar
               FROM notificaciones n
-              LEFT JOIN usuarios u ON n.usuario_id = u.id
+              LEFT JOIN usuarios receptor ON n.usuario_id = receptor.id
+              LEFT JOIN usuarios emisor ON n.emisor_id = emisor.id
               ORDER BY n.creado_en DESC 
               LIMIT $resultados_por_pagina OFFSET $offset";
 
@@ -45,16 +45,6 @@ $res_audit = $conn->query($sql_audit);
 ?>
 
 <style>
-    :root {
-        --bg: #0b1220;
-        --card-bg: rgba(255, 255, 255, 0.03);
-        --border: rgba(255, 255, 255, 0.08);
-        --text: #f3f4f6;
-        --muted: #9ca3af;
-        --accent: #4f46e5;
-        --radius: 14px;
-    }
-
     .audit-header {
         padding: 20px;
         display: flex;
@@ -206,7 +196,7 @@ $res_audit = $conn->query($sql_audit);
             <thead>
                 <tr>
                     <th>Fecha / Hora</th>
-                    <th>Usuario Destinatario</th>
+                    <th>Usuarios Involucrados</th>
                     <th>Descripción del Movimiento</th>
                     <th>Tipo</th>
                 </tr>
@@ -218,26 +208,95 @@ $res_audit = $conn->query($sql_audit);
                         <td style="color: var(--muted); width: 140px; font-family: monospace;">
                             <?= date('d/m/y H:i', strtotime($row['creado_en'])) ?>
                         </td>
-                        <td>
-                            <div class="user-pill">
-                                <?php if (empty($row['usuario_nombre'])): ?>
-                                    <div style="width: 32px; height: 32px; border-radius: 50%; background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.3); display: flex; align-items: center; justify-content: center; color: #818cf8;">
-                                        <i class="fas fa-server" style="font-size: 12px;"></i>
-                                    </div>
-                                    <div>
-                                        <span style="font-weight:700; display:block; color: #a5b4fc;">Registro Global</span>
-                                        <small style="color:var(--muted); font-size: 10px;">SISTEMA</small>
-                                    </div>
+                        <td style="min-width: 360px;"> <!-- Le damos un ancho mínimo forzado a la columna -->
+                            <div class="user-pill" style="display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; white-space: nowrap;">
+                                
+                                <?php 
+                                // Variables de control para saber qué tipo de acción es
+                                $es_global = empty($row['receptor_nombre']);
+                                $es_accion_propia = (!$es_global && !empty($row['emisor_nombre']) && $row['emisor_nombre'] === $row['receptor_nombre']);
+                                
+                                // ==========================================
+                                // 1. CONSTRUIR EL BLOQUE DEL EMISOR
+                                // ==========================================
+                                if (!empty($row['emisor_nombre'])) {
+                                    $av_emi = !empty($row['emisor_avatar']) ? '../' . $row['emisor_avatar'] : "https://ui-avatars.com/api/?name=" . urlencode($row['emisor_nombre']) . "&background=f59e0b&color=fff";
+                                    $html_emisor = '
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <img src="'.$av_emi.'" onerror="this.src=\'../assets/img/default-avatar.png\'" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+                                            <div>
+                                                <span style="font-weight:700; display:block;">'.htmlspecialchars($row['emisor_nombre']).'</span>
+                                                <small style="color:var(--muted); font-size: 10px;">'.strtoupper($row['emisor_rol']).'</small>
+                                            </div>
+                                        </div>';
+                                } else {
+                                    $html_emisor = '
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <div style="width: 32px; height: 32px; border-radius: 50%; background: #374151; display:flex; align-items:center; justify-content:center; color:#9ca3af;">
+                                                <i class="fas fa-robot" style="font-size: 12px;"></i>
+                                            </div>
+                                            <div>
+                                                <span style="font-weight:700; display:block; color:#9ca3af;">Sistema</span>
+                                                <small style="color:var(--muted); font-size: 10px;">AUTOMÁTICO</small>
+                                            </div>
+                                        </div>';
+                                }
+
+                                // ==========================================
+                                // 2. CONSTRUIR EL BLOQUE DEL RECEPTOR
+                                // ==========================================
+                                if (!$es_global) {
+                                    $av_rec = !empty($row['receptor_avatar']) ? '../' . $row['receptor_avatar'] : "https://ui-avatars.com/api/?name=" . urlencode($row['receptor_nombre']) . "&background=8b5cf6&color=fff";
+                                    $html_receptor = '
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <img src="'.$av_rec.'" onerror="this.src=\'../assets/img/default-avatar.png\'" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+                                            <div>
+                                                <span style="font-weight:700; display:block;">'.htmlspecialchars($row['receptor_nombre']).'</span>
+                                                <small style="color:var(--muted); font-size: 10px;">'.strtoupper($row['receptor_rol']).'</small>
+                                            </div>
+                                        </div>';
+                                } else {
+                                     $html_receptor = '
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <div style="width: 32px; height: 32px; border-radius: 50%; background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.3); display: flex; align-items: center; justify-content: center; color: #818cf8;">
+                                                <i class="fas fa-globe" style="font-size: 12px;"></i>
+                                            </div>
+                                            <div>
+                                                <span style="font-weight:700; display:block; color: #a5b4fc;">Registro Global</span>
+                                                <small style="color:var(--muted); font-size: 10px;">SISTEMA</small>
+                                            </div>
+                                        </div>';
+                                }
+                                ?>
+
+                                <!-- ==========================================
+                                     3. LÓGICA DE VISUALIZACIÓN
+                                     ========================================== -->
+                                
+                                <?php if ($es_global): ?>
+                                    <!-- CASO A: Mensaje al Sistema Global -->
+                                    <?php if (empty($row['emisor_nombre'])): ?>
+                                        <!-- Si lo hizo el sistema automático, solo mostramos "Registro Global" -->
+                                        <?= $html_receptor ?>
+                                    <?php else: ?>
+                                        <!-- Si lo hizo un usuario hacia el global (ej: un anuncio), mostramos Usuario -> Global -->
+                                        <?= $html_emisor ?>
+                                        <i class="fas fa-arrow-right" style="color: var(--muted); font-size: 10px; opacity: 0.5;"></i>
+                                        <?= $html_receptor ?>
+                                    <?php endif; ?>
+
+                                <?php elseif ($es_accion_propia): ?>
+                                    <!-- CASO B: Acción Propia (Ej: El alumno toma su propio turno) -->
+                                    <?= $html_emisor ?>
+                                    <span class="badge" style="background: rgba(255,255,255,0.05); color: #9ca3af; border: 1px solid rgba(255,255,255,0.1); font-size: 8px;">ACCIÓN PROPIA</span>
+
                                 <?php else: ?>
-                                    <?php 
-                                        $avatar = !empty($row['usuario_avatar']) ? '../' . $row['usuario_avatar'] : '../assets/img/default-avatar.png';
-                                    ?>
-                                    <img src="<?= $avatar ?>" onerror="this.src='../assets/img/default-avatar.png'" alt="">
-                                    <div>
-                                        <span style="font-weight:700; display:block;"><?= htmlspecialchars($row['usuario_nombre']) ?></span>
-                                        <small style="color:var(--muted); font-size: 10px;"><?= strtoupper($row['usuario_rol']) ?></small>
-                                    </div>
+                                    <!-- CASO C: Movimiento Normal (De una persona a otra) -->
+                                    <?= $html_emisor ?>
+                                    <i class="fas fa-arrow-right" style="color: var(--muted); font-size: 10px; opacity: 0.5;"></i>
+                                    <?= $html_receptor ?>
                                 <?php endif; ?>
+
                             </div>
                         </td>
                         <td>
@@ -282,4 +341,4 @@ $res_audit = $conn->query($sql_audit);
 </div>
 
 </main> </body>
-</html>```
+</html>

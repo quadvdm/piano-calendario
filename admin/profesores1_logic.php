@@ -246,4 +246,4 @@ $sql = "SELECT p.id, p.nombre, p.especialidad, p.email, p.telefono, p.activo, p.
 $stList = $conn->prepare($sql);
 if ($params) $stList->bind_param($types, ...$params);
 $stList->execute();
-$resList = $stList->get_result();
+$resList = $stList->get_result();

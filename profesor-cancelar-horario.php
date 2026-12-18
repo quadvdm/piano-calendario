@@ -74,4 +74,4 @@ try {
     if (isset($conn)) $conn->rollback();
     header('Location: crear-reserva.php?error=' . urlencode($e->getMessage()));
     exit;
-}
+}

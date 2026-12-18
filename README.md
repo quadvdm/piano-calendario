@@ -149,4 +149,4 @@ ES INCLUIDO DESDE:
 ARCHIVO INCLUIDO: \procesar-suscripcion.php
 ES INCLUIDO DESDE:
 <- \procesar.php (Acción: reservar tipo fijo)
-<- \alumnos.php (Acción: asignar suscripción manual)
+<- \alumnos.php (Acción: asignar suscripción manual)

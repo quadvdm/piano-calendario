@@ -102,13 +102,19 @@ try {
     }
 
     // 5. INSERTAR RESERVA
-    $observaciones = trim((string)($_POST['observaciones'] ?? '')); // Capturamos la nota
+    $observaciones = trim((string)($_POST['observaciones'] ?? '')); 
 
-    $sql = "INSERT INTO reservas (usuario_id, horario_id, fecha, estado, fecha_reserva, es_recurrente, observaciones)
-            VALUES (?, ?, ?, 'confirmada', NOW(), 0, ?)
-            ON DUPLICATE KEY UPDATE estado = 'confirmada', fecha_reserva = NOW(), observaciones = ?";
+    $instrumento_elegido = trim((string)($_POST['instrumento_elegido'] ?? ''));
+    if (empty($instrumento_elegido)) {
+        throw new Exception("Debes seleccionar el instrumento que deseas aprender.");
+    }
+
+    // Usamos el nombre correcto de la columna: instrumento_reserva
+    $sql = "INSERT INTO reservas (usuario_id, horario_id, fecha, estado, fecha_reserva, es_recurrente, observaciones, instrumento_reserva)
+            VALUES (?, ?, ?, 'confirmada', NOW(), 0, ?, ?)
+            ON DUPLICATE KEY UPDATE estado = 'confirmada', fecha_reserva = NOW(), observaciones = ?, instrumento_reserva = ?";
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param("iisss", $user_id, $horario_id, $fecha_reserva, $observaciones, $observaciones);
+    $stmt->bind_param("iisssss", $user_id, $horario_id, $fecha_reserva, $observaciones, $instrumento_elegido, $observaciones, $instrumento_elegido);
     
     if ($stmt->execute()) {
         $conn->query("UPDATE horarios SET reservas_actuales = reservas_actuales + 1 WHERE id = $horario_id");
@@ -129,7 +135,7 @@ try {
         $dia_esp = $dias[date('l', strtotime($fecha_reserva))] ?? '';
         $fecha_f = date('d/m', strtotime($fecha_reserva));
         $hora_f = substr($hora_inicio, 0, 5);
-        $inst = $h_data['instrumento'] ?? 'clase';
+        $inst = $instrumento_elegido;
 
         // 1. Notificar SIEMPRE al alumno
         $mensaje_alumno = "Se ha asignado un turno extra de $inst con $nom_prof para el $dia_esp $fecha_f a las $hora_f hs.";
@@ -176,4 +182,4 @@ try {
 } catch (Exception $e) {
     if (isset($conn)) { $conn->rollback(); }
     $_SESSION['mensaje_error'] = $e->getMessage();
-}
+}

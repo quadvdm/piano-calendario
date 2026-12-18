@@ -329,4 +329,4 @@ document.addEventListener('click', function(e) {
 window.addEventListener('popstate', () => {
     cargarProfesores(location.href, false);
 });
-</script>
+</script>

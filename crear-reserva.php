@@ -51,7 +51,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_crear'])) {
     $fecha  = (string)($_POST['fecha_especifica'] ?? '');
     $hora_inicio = trim((string)($_POST['hora'] ?? ''));
     $dur    = (int)($_POST['duracion_minutos'] ?? 60);
-    $instr  = (string)($_POST['instrumento'] ?? '');
+    
+    // Capturar múltiples instrumentos desde los checkboxes y unirlos por coma
+    $instr_arr = $_POST['instrumento'] ?? [];
+    $instr  = is_array($instr_arr) ? implode(', ', $instr_arr) : trim((string)$instr_arr);
+    
     $tipo   = (string)($_POST['tipo_turno'] ?? 'extra');
     $mod    = (string)($_POST['modalidad'] ?? 'Presencial');
     $cap    = ($tipo === 'fijo') ? 1 : (int)($_POST['capacidad'] ?? 1);
@@ -89,39 +93,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_crear'])) {
                      WHERE h.activo = 1 
                      AND h.dia_semana = ?
                      AND (
-                         (? = 'extra' AND (
-                             (h.tipo_turno = 'extra' AND h.fecha_especifica = ?) 
-                             OR (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?)
-                         ))
+                         (? = 'extra' AND ((h.tipo_turno = 'extra' AND h.fecha_especifica = ?) OR (h.tipo_turno = 'fijo' AND h.fecha_especifica <= ?)))
                          OR 
-                         (? = 'fijo' AND (
-                             (h.tipo_turno = 'extra' AND h.fecha_especifica >= ?) 
-                             OR (h.tipo_turno = 'fijo')
-                         ))
+                         (? = 'fijo' AND ((h.tipo_turno = 'extra' AND h.fecha_especifica >= ?) OR (h.tipo_turno = 'fijo')))
                      )
-                     AND (
-                         h.hora < ? 
-                         AND 
-                         ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) > ?
-                     )";
+                     AND (? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ADDTIME(?, SEC_TO_TIME(? * 60)) > h.hora)";
         
         $stCheck = $conn->prepare($sqlCheck);
-        $stCheck->bind_param('ssssssss', 
-            $dia_nombre, $tipo, $fecha, $fecha, $tipo, $fecha, $hora_fin_nueva, $hora_inicio
+        $stCheck->bind_param('ssssssiss', 
+            $dia_nombre, 
+            $tipo, $fecha, $fecha, 
+            $tipo, $fecha, 
+            $hora_inicio, $hora_inicio, $dur
         );
         $stCheck->execute();
         $resConflictos = $stCheck->get_result();
 
+        $presenciales_ocupados = 0;
+        $profesores_presencial = [];
+
         while ($c = $resConflictos->fetch_assoc()) {
-            $h_ini_c = substr($c['hora'], 0, 5);
-            $h_fin_c = date('H:i', strtotime($c['hora'] . " + {$c['duracion_minutos']} minutes"));
-            $dia_texto = ($c['tipo_turno'] === 'fijo') ? "fijo recurrente los {$dia_nombre}" : "el día " . date('d/m/Y', strtotime($c['fecha_especifica']));
-            
-            if ((int)$c['profesor_id'] === $user_id) {
-                throw new Exception("Conflicto: Ya tienes un turno {$c['tipo_turno']} agendado {$dia_texto} de {$h_ini_c} a {$h_fin_c} hs.");
-            }
-            if (strtolower($mod) === 'presencial' && strtolower((string)$c['modalidad']) === 'presencial') {
-                throw new Exception("El salón Presencial ya está ocupado {$dia_texto} de {$h_ini_c} a {$h_fin_c} hs por el profesor {$c['prof_nombre']}.");
+            $h_ini_c = strtotime($c['hora']);
+            $h_fin_c = strtotime($c['hora']) + ($c['duracion_minutos'] * 60);
+            $nueva_ini = strtotime($hora_inicio);
+            $nueva_fin = strtotime($hora_inicio) + ($dur * 60);
+
+            if ($nueva_ini < $h_fin_c && $nueva_fin > $h_ini_c) {
+                if ((int)$c['profesor_id'] === $user_id) {
+                    throw new Exception("Conflicto: Ya tienes una clase de " . substr($c['hora'],0,5) . " a " . date('H:i', $h_fin_c) . " hs.");
+                }
+                if (strtolower($mod) === 'presencial' && strtolower((string)$c['modalidad']) === 'presencial') {
+                    $presenciales_ocupados++;
+                    $profesores_presencial[] = $c['prof_nombre'];
+                    if ($presenciales_ocupados >= 10) {
+                        throw new Exception("Los 10 salones Presenciales ya están ocupados en ese horario.");
+                    }
+                }
             }
         }
 
@@ -186,108 +193,122 @@ include_once 'navbar.php';
     <title>Habilitar Turno - Ánima</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-    :root {
-        --bg-color: #131527; 
-        --bg-darker: #0d101b;
-        --glass-bg: rgba(255, 255, 255, 0.03); 
-        --glass-border: rgba(255, 255, 255, 0.08); 
-        --text: #f8fafc; 
-        --muted: #cbd5e1; 
-        --text-dim: #94a3b8;
-        --accent: #8b5cf6; 
-        --accent-glow: rgba(139, 92, 246, 0.2); 
-        --gradient-primary: linear-gradient(135deg, #8b5cf6, #6d28d9);
-        --radius: 24px;
-    }
+:root {
+    --bg-color: #efe4d5;
+    --bg-darker: #e3d5c1;
+    --glass-bg: rgba(255, 255, 255, 0.5);
+    --glass-border: rgba(61, 74, 54, 0.2);
+    --text: #3d4a36;
+    --muted: #6b7562;
+    --text-dim: #6b7562;
+    --accent: #9ac26b;
+    --accent-glow: rgba(154, 194, 107, 0.4);
+    --gradient-primary: linear-gradient(135deg, #4a5741, #3d4a36);
+    --radius: 24px;
+}
 
-    * { box-sizing: border-box; }
+* { box-sizing: border-box; }
 
-    body {
-        background: 
-            radial-gradient(circle at 15% 20%, rgba(139, 92, 246, 0.12) 0%, transparent 45%), 
-            radial-gradient(circle at 85% 70%, rgba(109, 40, 217, 0.12) 0%, transparent 45%), 
-            linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
-        background-attachment: fixed;
-        color: var(--text);
-        font-family: 'Inter', sans-serif;
-        margin: 0;
-        min-height: 100vh;
-    }
+body {
+    background: 
+        radial-gradient(circle at 15% 20%, rgba(154, 194, 107, 0.15) 0%, transparent 45%), 
+        radial-gradient(circle at 85% 70%, rgba(212, 184, 149, 0.15) 0%, transparent 45%), 
+        linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
+    background-attachment: fixed;
+    color: var(--text);
+    font-family: 'Inter', sans-serif;
+    margin: 0;
+    min-height: 100vh;
+}
 
-    /* Partículas suavizadas */
-    .particles { position: fixed; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none;}
-    .particle { position: absolute; background: rgba(255, 255, 255, 0.05); border-radius: 50%; box-shadow: 0 0 8px rgba(139, 92, 246, 0.15); }
-    .particle:nth-child(1) { width: 4px; height: 4px; top: 20%; left: 10%; animation: float 18s infinite linear; }
-    .particle:nth-child(2) { width: 6px; height: 6px; top: 60%; left: 85%; animation: float 22s infinite linear reverse; }
-    .particle:nth-child(3) { width: 3px; height: 3px; top: 80%; left: 15%; animation: float 15s infinite linear; }
-    .particle:nth-child(4) { width: 5px; height: 5px; top: 30%; left: 90%; animation: float 25s infinite linear reverse; }
-    @keyframes float { 0%, 100% { transform: translateY(0) translateX(0); } 50% { transform: translateY(-15px) translateX(15px); } }
+.particles { position: fixed; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+.particle { position: absolute; color: #6b8f47; opacity: 0.9; user-select: none; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.08)); }
 
+.particle:nth-child(1) { top: 15%; left: 10%; animation: floatA 18s infinite linear; }
+.particle:nth-child(1)::after { content: '♪'; font-size: 40px; }
+.particle:nth-child(2) { top: 65%; left: 85%; animation: floatB 22s infinite linear; }
+.particle:nth-child(2)::after { content: '♫'; font-size: 55px; }
+.particle:nth-child(3) { top: 85%; left: 15%; animation: floatC 15s infinite linear; }
+.particle:nth-child(3)::after { content: '♬'; font-size: 35px; }
+.particle:nth-child(4) { top: 25%; left: 90%; animation: floatD 25s infinite linear; }
+.particle:nth-child(4)::after { content: '♩'; font-size: 45px; }
+.particle:nth-child(5) { top: 50%; left: 5%; animation: floatB 20s infinite linear reverse; }
+.particle:nth-child(5)::after { content: '𝄢'; font-size: 60px; }
+.particle:nth-child(6) { top: 10%; left: 65%; animation: floatC 19s infinite linear reverse; }
+.particle:nth-child(6)::after { content: '♪'; font-size: 30px; }
+.particle:nth-child(7) { top: 75%; left: 50%; animation: floatA 24s infinite linear reverse; }
+.particle:nth-child(7)::after { content: '♫'; font-size: 40px; }
+.particle:nth-child(8) { top: 35%; left: 40%; animation: floatD 17s infinite linear; }
+.particle:nth-child(8)::after { content: '♬'; font-size: 50px; }
 
-    .main-layout { max-width: 1200px; margin: 40px auto; padding: 0 20px; display: flex; gap: 30px; align-items: flex-start; }
-    .layout-left { flex: 1; min-width: 300px; }
-    .layout-right { flex: 1; min-width: 300px; }
-    
-    @media (max-width: 900px) {
-        .main-layout { flex-direction: column-reverse; }
-        .layout-left, .layout-right { width: 100%; min-width: 0; }
-    }
+@keyframes floatA { 0% { transform: translate(0, 0) rotate(0deg); } 33% { transform: translate(40px, -60px) rotate(15deg); } 66% { transform: translate(-20px, -30px) rotate(-10deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatB { 0% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-50px, -80px) rotate(-20deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatC { 0% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(60px, 50px) rotate(25deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatD { 0% { transform: translate(0, 0) rotate(0deg); } 33% { transform: translate(-40px, 50px) rotate(-15deg); } 66% { transform: translate(30px, -40px) rotate(10deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
 
-    .glass-card { 
-        background: var(--glass-bg); 
-        backdrop-filter: blur(12px); 
-        -webkit-backdrop-filter: blur(12px); 
-        border: 1px solid var(--glass-border); 
-        padding: 30px; 
-        border-radius: var(--radius); 
-        box-shadow: 0 15px 35px rgba(0,0,0,0.3), 0 0 20px rgba(139, 92, 246, 0.05);
-    }
+.main-layout { max-width: 1200px; margin: 40px auto; padding: 0 20px; display: flex; gap: 30px; align-items: flex-start; }
+.layout-left { flex: 1; min-width: 300px; }
+.layout-right { flex: 1; min-width: 300px; }
 
-    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
-    @media (max-width: 500px) { .form-grid { grid-template-columns: 1fr; } }
-    
-    label { display: block; font-size: 0.8rem; color: var(--text-dim); margin-bottom: 8px; font-weight: 600; text-transform: uppercase; }
-    
-/* 1. ESTILO BASE PARA TODOS LOS CAMPOS (Texto, Date, Time, Select) */
+@media (max-width: 900px) {
+    .main-layout { flex-direction: column-reverse; }
+    .layout-left, .layout-right { width: 100%; min-width: 0; }
+}
+
+.glass-card { 
+    background: var(--glass-bg); 
+    backdrop-filter: blur(12px); 
+    -webkit-backdrop-filter: blur(12px); 
+    border: 1px solid var(--glass-border); 
+    padding: 30px; 
+    border-radius: var(--radius); 
+    box-shadow: 0 15px 35px rgba(0,0,0,0.05), 0 0 20px rgba(154, 194, 107, 0.1);
+}
+
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+@media (max-width: 500px) { .form-grid { grid-template-columns: 1fr; } }
+
+label { display: block; font-size: 0.8rem; color: var(--text); margin-bottom: 8px; font-weight: 800; text-transform: uppercase; }
+
 .input-style, .input {
     width: 100%;
     padding: 12px 16px;
     border-radius: 12px;
     border: 1px solid var(--glass-border);
-    background: rgba(0, 0, 0, 0.4);
-    color: #fff;
+    background: rgba(255, 255, 255, 0.7);
+    color: var(--text);
     font-size: 0.95rem;
     font-family: inherit;
     outline: none;
     transition: 0.3s ease;
-    appearance: none; /* Quitamos estilos nativos */
+    appearance: none;
 }
 
 select.input-style, select.input {
     cursor: pointer;
     padding-right: 40px; 
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%238b5cf6'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%233d4a36'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 12px center;
     background-size: 16px;
 }
 
 .input-style option, .input option {
-    background-color: #1a1c2e; 
-    color: #fff;
+    background-color: var(--bg-color); 
+    color: var(--text);
     padding: 10px;
 }
 
 input[type="date"]::-webkit-calendar-picker-indicator,
 input[type="time"]::-webkit-calendar-picker-indicator {
-    filter: invert(45%) sepia(90%) saturate(1500%) hue-rotate(230deg) brightness(100%) contrast(100%);
+    filter: invert(30%) sepia(20%) saturate(800%) hue-rotate(60deg) brightness(50%) contrast(90%);
     cursor: pointer;
 }
 
 .input-style:focus, .input:focus {
     border-color: var(--accent);
-    background-color: rgba(255, 255, 255, 0.05);
-    box-shadow: 0 0 10px rgba(139, 92, 246, 0.2);
+    background-color: rgba(255, 255, 255, 1);
+    box-shadow: 0 0 10px rgba(154, 194, 107, 0.3);
 }
 
 input[type="text"].input, 
@@ -296,51 +317,85 @@ input[type="number"].input,
 textarea.input {
     background-image: none !important;
 }
-    
-    /* BOTONES */
-    .btn-submit { 
-        background: var(--gradient-primary); color: #fff; padding: 15px; border-radius: 12px; 
-        border: none; font-weight: 800; cursor: pointer; transition: 0.3s; width: 100%; 
-        display: block; text-align: center; text-decoration: none; box-sizing: border-box; 
-        box-shadow: 0 6px 15px var(--accent-glow); text-transform: uppercase; font-size: 13px; letter-spacing: 1px;
-    }
-    .btn-submit:hover { transform: translateY(-2px); box-shadow: 0 10px 25px rgba(139, 92, 246, 0.3); }
-    
-    .btn-cancel { 
-        background: rgba(255,255,255,0.05); color: var(--muted); padding: 15px; border-radius: 12px; 
-        border: 1px solid var(--glass-border); font-weight: 800; cursor: pointer; transition: 0.3s; 
-        width: 100%; display: block; text-align: center; text-decoration: none; margin-top: 15px; 
-        box-sizing: border-box; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;
-    }
-    .btn-cancel:hover { background: rgba(255,255,255,0.1); color: #fff; }
 
-    /* ALERTAS E INFO BOXES */
-    .alert { padding: 15px; border-radius: 10px; margin-bottom: 20px; font-size: 0.9rem; font-weight: bold; }
-    .alert-success { background: rgba(34, 197, 94, 0.15); border: 1px solid rgba(34, 197, 94, 0.3); color: #4ade80; box-shadow: inset 0 0 10px rgba(34, 197, 94, 0.1); }
-    .alert-error { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; box-shadow: inset 0 0 10px rgba(239, 68, 68, 0.1); }
-    
-    .prof-info { display: flex; align-items: center; gap: 15px; background: rgba(139, 92, 246, 0.1); padding: 15px; border-radius: 15px; margin-bottom: 25px; border-left: 4px solid var(--accent); }
-    .info-box { background: rgba(139, 92, 246, 0.05); padding: 12px; border-radius: 12px; border: 1px solid var(--glass-border); margin-bottom: 20px; font-size: 0.85rem; color: var(--muted); line-height: 1.4; }
+.btn-submit { 
+    background: var(--gradient-primary); color: #fff !important; padding: 15px; border-radius: 12px; 
+    border: none; font-weight: 800; cursor: pointer; transition: 0.3s; width: 100%; 
+    display: block; text-align: center; text-decoration: none; box-sizing: border-box; 
+    box-shadow: 0 6px 15px rgba(61, 74, 54, 0.3); text-transform: uppercase; font-size: 13px; letter-spacing: 1px;
+}
+.btn-submit:hover { transform: translateY(-2px); box-shadow: 0 10px 25px rgba(61, 74, 54, 0.4); }
 
-    /* TARJETAS DE HORARIOS (LISTA DERECHA) */
-    .horario-card { 
-        background: rgba(0,0,0,0.2); border: 1px solid var(--glass-border); 
-        border-radius: 16px; padding: 16px; margin-bottom: 12px; 
-        display: flex; justify-content: space-between; align-items: center; transition: 0.3s; 
-    }
-    .horario-card:hover { border-color: rgba(139, 92, 246, 0.3); background: rgba(255,255,255,0.02); }
-    
-    .h-badge { padding: 4px 8px; border-radius: 6px; font-size: 0.65rem; font-weight: 800; text-transform: uppercase; }
-    .badge-libre { background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); }
-    .badge-reservado { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
-    
-    .btn-delete { 
-        background: rgba(239, 68, 68, 0.1); color: #f87171; 
-        border: 1px solid rgba(239, 68, 68, 0.2); padding: 8px 12px; 
-        border-radius: 8px; cursor: pointer; transition: 0.2s; 
-        text-decoration: none; font-size: 0.8rem; font-weight: 700; 
-    }
-    .btn-delete:hover { background: #ef4444; color: #fff; border-color: #ef4444; }
+.btn-cancel { 
+    background: rgba(255,255,255,0.6); color: var(--text) !important; padding: 15px; border-radius: 12px; 
+    border: 1px solid var(--glass-border); font-weight: 800; cursor: pointer; transition: 0.3s; 
+    width: 100%; display: block; text-align: center; text-decoration: none; margin-top: 15px; 
+    box-sizing: border-box; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;
+}
+.btn-cancel:hover { background: rgba(255,255,255,0.9); border-color: var(--accent); }
+
+.alert { padding: 15px; border-radius: 10px; margin-bottom: 20px; font-size: 0.9rem; font-weight: bold; }
+.alert-success { background: rgba(154, 194, 107, 0.2); border: 1px solid rgba(154, 194, 107, 0.4); color: #3d4a36; box-shadow: inset 0 0 10px rgba(154, 194, 107, 0.1); }
+.alert-error { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #b91c1c; box-shadow: inset 0 0 10px rgba(239, 68, 68, 0.1); }
+
+.prof-info { display: flex; align-items: center; gap: 15px; background: rgba(154, 194, 107, 0.15); padding: 15px; border-radius: 15px; margin-bottom: 25px; border-left: 4px solid var(--text); }
+.info-box { background: rgba(255, 255, 255, 0.6); padding: 12px; border-radius: 12px; border: 1px solid var(--glass-border); margin-bottom: 20px; font-size: 0.85rem; color: var(--text); line-height: 1.4; font-weight: 500; }
+
+.horario-card { 
+    background: rgba(255,255,255,0.4); border: 1px solid var(--glass-border); 
+    border-radius: 16px; padding: 16px; margin-bottom: 12px; 
+    display: flex; justify-content: space-between; align-items: center; transition: 0.3s; 
+}
+.horario-card:hover { border-color: rgba(61, 74, 54, 0.4); background: rgba(255,255,255,0.7); }
+
+.h-badge { padding: 4px 8px; border-radius: 6px; font-size: 0.65rem; font-weight: 800; text-transform: uppercase; color: var(--text) !important; }
+.badge-libre { background: rgba(154, 194, 107, 0.3) !important; border: 1px solid rgba(154, 194, 107, 0.5) !important; }
+.badge-reservado { background: rgba(212, 184, 149, 0.4) !important; border: 1px solid rgba(212, 184, 149, 0.6) !important; }
+
+.tipo-fijo { background: rgba(61, 74, 54, 0.1) !important; color: #3d4a36 !important; border: 1px solid rgba(61, 74, 54, 0.3) !important; }
+.tipo-extra { background: rgba(107, 143, 71, 0.15) !important; color: #3d4a36 !important; border: 1px solid rgba(107, 143, 71, 0.3) !important; }
+.tipo-taller { background: rgba(212, 184, 149, 0.3) !important; color: #3d4a36 !important; border: 1px solid rgba(212, 184, 149, 0.5) !important; }
+
+.btn-delete { 
+    background: rgba(239, 68, 68, 0.1); color: #b91c1c !important; 
+    border: 1px solid rgba(239, 68, 68, 0.2); padding: 8px 12px; 
+    border-radius: 8px; cursor: pointer; transition: 0.2s; 
+    text-decoration: none; font-size: 0.8rem; font-weight: 700; 
+}
+.btn-delete:hover { background: #ef4444; color: #fff !important; border-color: #ef4444; }
+
+h1, h2, h3, h4, h5, h6, p, span, div, b, strong, i {
+    color: var(--text);
+}
+
+[style*="color: #fff"], 
+[style*="color: #cbd5e1"], 
+[style*="color: #94a3b8"],
+[style*="color: #a78bfa"],
+[style*="color:#fff"], 
+[style*="color:#cbd5e1"], 
+[style*="color:#94a3b8"],
+[style*="color:#a78bfa"],
+[style*="color: #c4b5fd"],
+[style*="color:#c4b5fd"],
+[style*="color: #7dd3fc"],
+[style*="color:#7dd3fc"],
+[style*="color: #c084fc"],
+[style*="color:#c084fc"] {
+    color: var(--text) !important;
+}
+
+[style*="background: rgba(139, 92, 246"],
+[style*="background: rgba(14, 165, 233"],
+[style*="background: rgba(168, 85, 247"] {
+    background: rgba(61, 74, 54, 0.1) !important;
+    border: 1px solid rgba(61, 74, 54, 0.3) !important;
+    color: var(--text) !important;
+}
+
+[style*="background: rgba(0,0,0,0.2)"] {
+    background: rgba(255,255,255,0.5) !important;
+}
 </style>
 </head>
 <body>
@@ -435,14 +490,18 @@ textarea.input {
                     <input type="time" name="hora" class="input-style" required onchange="verificarRangoHorario(this)">
                 </div>
 
-                <div>
-                    <label>Instrumento / Especialidad</label>
-                    <select name="instrumento" class="input-style" required>
-                        <?php foreach($instrumentos as $ins): ?>
-                            <option value="<?= htmlspecialchars($ins) ?>"><?= htmlspecialchars($ins) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
+                <div style="grid-column: span 2;">
+    <label style="margin-bottom: 10px; display: block;">Instrumento(s) / Especialidad</label>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; background: rgba(255, 255, 255, 0.4); padding: 15px; border-radius: 12px; border: 1px solid var(--glass-border);">
+        <?php foreach($instrumentos as $ins): ?>
+            <label style="display: flex; align-items: center; gap: 8px; font-weight: 500; text-transform: none; font-size: 0.9rem; cursor: pointer;">
+                <input type="checkbox" name="instrumento[]" value="<?= htmlspecialchars($ins) ?>" style="width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer;">
+                <span><?= htmlspecialchars($ins) ?></span>
+            </label>
+        <?php endforeach; ?>
+    </div>
+    <small style="color: var(--muted); font-size: 0.75rem; display: block; margin-top: 6px;">Selecciona uno o varios instrumentos para este horario.</small>
+</div>
                 <div>
                     <label>Duración (Minutos)</label>
                     <input type="number" name="duracion_minutos" class="input-style" value="60">
@@ -505,4 +564,4 @@ document.getElementById('formCrearReserva').addEventListener('submit', function(
 </script>
 
 </body>
-</html>
+</html>

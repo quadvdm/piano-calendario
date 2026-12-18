@@ -68,23 +68,37 @@ function http_get_json(string $url, array $headers = []): array {
     return [$code, json_decode((string)$resp, true) ?? []];
 }
 
-function upsert_usuario($db, array $u): int {
+function upsert_usuario($db, array $u): array {
     $google_id = $u['id'] ?? null;
     $email     = $u['email'] ?? null;
-    $nombre    = $u['name'] ?? 'Usuario';
+    
+    // Google devuelve 'given_name' (Nombre) y 'family_name' (Apellido)
+    $nombre    = $u['given_name'] ?? ($u['name'] ?? 'Usuario');
+    $apellido  = $u['family_name'] ?? '';
 
     if (!$email) { throw new RuntimeException("Google no devolvió email."); }
 
-    $r = $db->fetchAll("SELECT id FROM usuarios WHERE email=? LIMIT 1", [$email]);
+    // Buscamos si el usuario ya existe por email
+    $r = $db->fetchAll("SELECT id, rol FROM usuarios WHERE email=? LIMIT 1", [$email]);
+    
     if (!empty($r)) {
         $id = (int)$r[0]['id'];
-        $db->query("UPDATE usuarios SET google_id=?, nombre=?, ultimo_login=NOW(), activo=1 WHERE id=?", [$google_id, $nombre, $id]);
-        return $id;
+        $rol = $r[0]['rol'];
+        $db->query(
+            "UPDATE usuarios SET google_id=?, nombre=?, apellido=?, ultimo_login=NOW(), activo=1 WHERE id=?", 
+            [$google_id, $nombre, $apellido, $id]
+        );
+        return ['id' => $id, 'rol' => $rol];
     }
 
-    $db->query("INSERT INTO usuarios (google_id,email,nombre,rol,fecha_registro,ultimo_login,activo) VALUES (?,?,?,?,NOW(),NOW(),1)", [$google_id, $email, $nombre, 'alumno']);
-    $r2 = $db->fetchAll("SELECT id FROM usuarios WHERE email=? LIMIT 1", [$email]);
-    return (int)$r2[0]['id'];
+    $db->query(
+        "INSERT INTO usuarios (google_id, email, nombre, apellido, rol, fecha_registro, ultimo_login, activo) 
+         VALUES (?, ?, ?, ?, ?, NOW(), NOW(), 1)", 
+        [$google_id, $email, $nombre, $apellido, 'alumno']
+    );
+    
+    $r2 = $db->fetchAll("SELECT id, rol FROM usuarios WHERE email=? LIMIT 1", [$email]);
+    return ['id' => (int)$r2[0]['id'], 'rol' => $r2[0]['rol']];
 }
 
 if (!empty($_SESSION['logged_in']) && !empty($_SESSION['user_id'])) {
@@ -125,13 +139,15 @@ try {
 
         if (empty($user['email'])) { throw new RuntimeException("No se pudo obtener el email."); }
 
-        $user_id = upsert_usuario($db, $user);
+        $datos_usuario = upsert_usuario($db, $user);
 
         $_SESSION['logged_in']   = true;
-        $_SESSION['user_id']     = $user_id;
+        $_SESSION['user_id']     = $datos_usuario['id'];
+        $_SESSION['user_rol']    = $datos_usuario['rol']; // Para que funcione el Administrador
         $_SESSION['google_id']   = $user['id'] ?? null;
         $_SESSION['user_email']  = $user['email'];
-        $_SESSION['user_nombre'] = $user['name'] ?? '';
+        $_SESSION['user_nombre'] = $user['given_name'] ?? ($user['name'] ?? '');
+        $_SESSION['user_apellido'] = $user['family_name'] ?? '';
         $_SESSION['user_avatar'] = $user['picture'] ?? '';
 
         session_write_close();
@@ -154,52 +170,90 @@ try {
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   
   <style>
-    /* Mismo CSS Luminoso */
-    :root {
-      --bg-color: #131527; --bg-darker: #0d101b;
-      --glass-bg: rgba(255, 255, 255, 0.05); --glass-border: rgba(255, 255, 255, 0.12); 
-      --text: #f8fafc; --muted: #cbd5e1; --accent: #8b5cf6; --accent-glow: rgba(139, 92, 246, 0.5);
-      --gradient-primary: linear-gradient(135deg, #8b5cf6, #6d28d9); --radius: 24px;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; font-family: 'Inter', sans-serif;
-      background: radial-gradient(circle at 15% 20%, rgba(139, 92, 246, 0.25) 0%, transparent 45%), radial-gradient(circle at 85% 70%, rgba(109, 40, 217, 0.25) 0%, transparent 45%), linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
-      background-attachment: fixed; color: var(--text); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; overflow: hidden;
-    }
-    .particles { position: absolute; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none; }
-    .particle { position: absolute; background: rgba(255, 255, 255, 0.1); border-radius: 50%; box-shadow: 0 0 12px rgba(139, 92, 246, 0.4); }
-    .particle:nth-child(1) { width: 5px; height: 5px; top: 20%; left: 10%; animation: float 15s infinite linear; }
-    .particle:nth-child(2) { width: 7px; height: 7px; top: 60%; left: 85%; animation: float 18s infinite linear reverse; }
-    .particle:nth-child(3) { width: 4px; height: 4px; top: 80%; left: 15%; animation: float 12s infinite linear; }
-    .particle:nth-child(4) { width: 6px; height: 6px; top: 30%; left: 90%; animation: float 20s infinite linear reverse; }
-    @keyframes float { 0%, 100% { transform: translateY(0) translateX(0); } 50% { transform: translateY(-20px) translateX(20px); } }
+:root {
+  --bg-color: #efe4d5;
+  --bg-darker: #e3d5c1;
+  --glass-bg: rgba(255, 255, 255, 0.5);
+  --glass-border: rgba(61, 74, 54, 0.1);
+  --text: #3d4a36;
+  --muted: #6b7562;
+  --accent: #9ac26b;
+  --accent-glow: rgba(154, 194, 107, 0.4);
+  --gradient-primary: linear-gradient(135deg, #4a5741, #3d4a36);
+  --radius: 24px;
+}
 
-    .card { width: min(520px, 100%); border: 1px solid var(--glass-border); border-radius: var(--radius); background: var(--glass-bg); backdrop-filter: blur(20px); box-shadow: 0 30px 60px rgba(0,0,0,0.5), 0 0 40px rgba(139, 92, 246, 0.1); padding: 40px; position: relative; z-index: 10; }
-    .top { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 20px; }
-    .brand { display: flex; flex-direction: column; gap: 4px; }
-    .brand h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.5px; }
-    .brand p { margin: 0; color: var(--accent); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
-    .chip { padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(139, 92, 246, 0.3); background: rgba(139, 92, 246, 0.15); color: #e2e8f0; font-weight: 700; font-size: 11px; }
-    .main h2 { margin: 0 0 10px; font-size: 32px; font-weight: 800; letter-spacing: -1px; }
-    .main p { margin: 0 0 24px; color: var(--muted); line-height: 1.6; font-size: 15px; }
+* { box-sizing: border-box; }
 
-    /* Cambié de <a> a <button> por semántica, ya que ahora ejecuta Javascript */
-    .btn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 16px; border-radius: 14px; border: none; background: var(--gradient-primary); color: #fff; text-decoration: none; font-weight: 800; font-size: 15px; box-shadow: 0 10px 30px var(--accent-glow); transition: 0.3s ease; cursor: pointer; font-family: inherit;}
-    .btn:hover { transform: translateY(-3px); box-shadow: 0 15px 40px rgba(139, 92, 246, 0.7); }
-    
-    .gIcon { width: 24px; height: 24px; border-radius: 50%; background: #fff; display: inline-flex; align-items: center; justify-content: center; }
-    .gIcon svg { width: 14px; height: 14px; }
-    .note { margin-top: 16px; font-size: 13px; color: rgba(255,255,255,.50); line-height: 1.5; text-align: center; }
-    .error { margin-top: 14px; padding: 14px; border-radius: 12px; border: 1px solid rgba(239, 68, 68, 0.3); background: rgba(239, 68, 68, 0.1); color: #fca5a5; font-size: 13px; line-height: 1.5; text-align: center; }
-    .links { margin-top: 25px; display: flex; justify-content: center; border-top: 1px solid var(--glass-border); padding-top: 25px; }
-    .link { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; transition: 0.2s; display: flex; align-items: center; gap: 6px; }
-    .link:hover { color: #fff; }
-    .link svg { width: 16px; height: 16px; }
-  </style>
+body {
+  margin: 0; 
+  font-family: 'Inter', sans-serif;
+  background: 
+    radial-gradient(circle at 15% 20%, rgba(154, 194, 107, 0.15) 0%, transparent 45%), 
+    radial-gradient(circle at 85% 70%, rgba(212, 184, 149, 0.15) 0%, transparent 45%), 
+    linear-gradient(180deg, var(--bg-color), var(--bg-darker)); 
+  background-attachment: fixed; 
+  color: var(--text); 
+  min-height: 100vh; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  padding: 24px; 
+  overflow: hidden;
+}
+
+.particles { position: absolute; width: 100%; height: 100%; top: 0; left: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+.particle { position: absolute; color: #6b8f47; opacity: 0.9; user-select: none; display: flex; align-items: center; justify-content: center; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.08)); }
+
+.particle:nth-child(1) { top: 15%; left: 10%; animation: floatA 18s infinite linear; }
+.particle:nth-child(1)::after { content: '♪'; font-size: 40px; }
+.particle:nth-child(2) { top: 65%; left: 85%; animation: floatB 22s infinite linear; }
+.particle:nth-child(2)::after { content: '♫'; font-size: 55px; }
+.particle:nth-child(3) { top: 85%; left: 15%; animation: floatC 15s infinite linear; }
+.particle:nth-child(3)::after { content: '♬'; font-size: 35px; }
+.particle:nth-child(4) { top: 25%; left: 90%; animation: floatD 25s infinite linear; }
+.particle:nth-child(4)::after { content: '♩'; font-size: 45px; }
+.particle:nth-child(5) { top: 50%; left: 5%; animation: floatB 20s infinite linear reverse; }
+.particle:nth-child(5)::after { content: '𝄢'; font-size: 60px; }
+.particle:nth-child(6) { top: 10%; left: 65%; animation: floatC 19s infinite linear reverse; }
+.particle:nth-child(6)::after { content: '♪'; font-size: 30px; }
+.particle:nth-child(7) { top: 75%; left: 50%; animation: floatA 24s infinite linear reverse; }
+.particle:nth-child(7)::after { content: '♫'; font-size: 40px; }
+.particle:nth-child(8) { top: 35%; left: 40%; animation: floatD 17s infinite linear; }
+.particle:nth-child(8)::after { content: '♬'; font-size: 50px; }
+
+@keyframes floatA { 0% { transform: translate(0, 0) rotate(0deg); } 33% { transform: translate(40px, -60px) rotate(15deg); } 66% { transform: translate(-20px, -30px) rotate(-10deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatB { 0% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-50px, -80px) rotate(-20deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatC { 0% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(60px, 50px) rotate(25deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+@keyframes floatD { 0% { transform: translate(0, 0) rotate(0deg); } 33% { transform: translate(-40px, 50px) rotate(-15deg); } 66% { transform: translate(30px, -40px) rotate(10deg); } 100% { transform: translate(0, 0) rotate(0deg); } }
+
+.card { width: min(520px, 100%); border: 1px solid var(--glass-border); border-radius: var(--radius); background: var(--glass-bg); backdrop-filter: blur(20px); box-shadow: 0 30px 60px rgba(0,0,0,0.05), 0 0 40px rgba(154, 194, 107, 0.1); padding: 40px; position: relative; z-index: 10; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 20px; }
+.brand { display: flex; flex-direction: column; gap: 4px; }
+.brand h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.5px; }
+.brand p { margin: 0; color: var(--accent); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+.chip { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--glass-border); background: var(--bg-darker); color: var(--text); font-weight: 700; font-size: 11px; }
+.main h2 { margin: 0 0 10px; font-size: 32px; font-weight: 800; letter-spacing: -1px; }
+.main p { margin: 0 0 24px; color: var(--muted); line-height: 1.6; font-size: 15px; }
+
+.btn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 16px; border-radius: 14px; border: none; background: var(--gradient-primary); color: #fff; text-decoration: none; font-weight: 800; font-size: 15px; box-shadow: 0 10px 30px rgba(61, 74, 54, 0.3); transition: 0.3s ease; cursor: pointer; font-family: inherit;}
+.btn:hover { transform: translateY(-3px); box-shadow: 0 15px 40px rgba(61, 74, 54, 0.4); }
+
+.gIcon { width: 24px; height: 24px; border-radius: 50%; background: #fff; display: inline-flex; align-items: center; justify-content: center; }
+.gIcon svg { width: 14px; height: 14px; }
+.note { margin-top: 16px; font-size: 13px; color: var(--muted); line-height: 1.5; text-align: center; }
+.error { margin-top: 14px; padding: 14px; border-radius: 12px; border: 1px solid rgba(239, 68, 68, 0.3); background: rgba(239, 68, 68, 0.1); color: #b91c1c; font-size: 13px; line-height: 1.5; text-align: center; }
+.links { margin-top: 25px; display: flex; justify-content: center; border-top: 1px solid var(--glass-border); padding-top: 25px; }
+.link { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; transition: 0.2s; display: flex; align-items: center; gap: 6px; }
+.link:hover { color: var(--text); }
+.link svg { width: 16px; height: 16px; }
+</style>
 </head>
 <body>
-  <div class="particles"><div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div></div>
+  <div class="particles">
+  <div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div>
+  <div class="particle"></div><div class="particle"></div><div class="particle"></div><div class="particle"></div>
+</div>
 
   <div class="card">
     <div class="top">
@@ -248,45 +302,53 @@ try {
 
   <script>
     let googleClient;
-    window.onload = function () {
-      googleClient = google.accounts.oauth2.initCodeClient({
-        client_id: '<?= htmlspecialchars($cfg['client_id'] ?? '') ?>',
-        scope: 'email profile',
-        ux_mode: 'popup',
-        callback: (response) => {
-          if (response.code) {
-            const form = document.createElement('form');
-            form.method = 'POST';
-            form.action = 'login.php';
-            
-            const codeInput = document.createElement('input');
-            codeInput.type = 'hidden';
-            codeInput.name = 'code';
-            codeInput.value = response.code;
+    
+    // Funci�n que inicializa el cliente de Google de forma segura cuando la librer�a est� lista
+    function initGoogleClient() {
+        if (typeof google !== 'undefined' && google.accounts) {
+            googleClient = google.accounts.oauth2.initCodeClient({
+                client_id: '<?= htmlspecialchars($cfg['client_id'] ?? '') ?>',
+                scope: 'email profile',
+                ux_mode: 'popup',
+                callback: (response) => {
+                    if (response.code) {
+                        const form = document.createElement('form');
+                        form.method = 'POST';
+                        form.action = 'login.php';
+                        
+                        const codeInput = document.createElement('input');
+                        codeInput.type = 'hidden';
+                        codeInput.name = 'code';
+                        codeInput.value = response.code;
 
-            const csrfInput = document.createElement('input');
-            csrfInput.type = 'hidden';
-            csrfInput.name = 'csrf_token';
-            csrfInput.value = '<?= $_SESSION['csrf_token'] ?>';
-            
-            form.appendChild(codeInput);
-            form.appendChild(csrfInput);
-            document.body.appendChild(form);
-            
-            form.submit();
-          }
-        },
-      });
-    };
+                        const csrfInput = document.createElement('input');
+                        csrfInput.type = 'hidden';
+                        csrfInput.name = 'csrf_token';
+                        csrfInput.value = '<?= $_SESSION['csrf_token'] ?>';
+                        
+                        form.appendChild(codeInput);
+                        form.appendChild(csrfInput);
+                        document.body.appendChild(form);
+                        
+                        form.submit();
+                    }
+                },
+            });
+        } else {
+            // Si por red se demora un segundo, reintentamos en breve
+            setTimeout(initGoogleClient, 200);
+        }
+    }
+
+    window.onload = initGoogleClient;
 
     function abrirPopupGoogle(e) {
-      e.preventDefault();
-      if(googleClient) {
-          googleClient.requestCode();
-      } else {
-          alert("Cargando servicios de Google, intenta en un segundo...");
-      }
+        e.preventDefault();
+        if (googleClient) {
+            googleClient.requestCode();
+        } else {
+            alert("Cargando servicios de Google, intenta en un segundo...");
+        }
     }
-  </script>
-</body>
-</html>
+</script></body>
+</html>

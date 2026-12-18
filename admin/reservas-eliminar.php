@@ -1,81 +1,76 @@
 <?php
+// admin/reservas-eliminar.php
 declare(strict_types=1);
-date_default_timezone_set('America/Argentina/Buenos_Aires'); 
-
 require_once __DIR__ . '/auth.php';
 require_admin();
 
 $db = Database::getInstance();
 $conn = $db->getConnection();
 
-// --- LÓGICA DE RETORNO DINÁMICO ---
-$id = (int)($_GET['id'] ?? 0);
+// --- SOPORTE PARA IDs INDIVIDUALES O GRUPALES ---
+$id_principal = (int)($_GET['id'] ?? 0);
+$ids_raw = $_GET['ids'] ?? '';
+$ids_array = !empty($ids_raw) ? array_filter(array_map('intval', explode(',', (string)$ids_raw))) : ($id_principal > 0 ? [$id_principal] : []);
+$horario_id_url = (int)($_GET['horario_id'] ?? 0);
 $from = $_GET['from'] ?? 'reservas.php'; 
-// ----------------------------------
 
-if ($id > 0) {
+if (!empty($ids_array)) {
     $conn->begin_transaction();
     try {
-        // Obtener datos antes de procesar
-        $query = "SELECT r.*, u.nombre, u.apellido, h.id as hid, h.hora, h.instrumento, h.tipo_turno, p.nombre as prof_n, p.id as pid 
-                  FROM reservas r 
-                  JOIN horarios h ON r.horario_id = h.id 
-                  JOIN usuarios u ON r.usuario_id = u.id
-                  LEFT JOIN profesores p ON h.profesor_id = p.id
-                  WHERE r.id = ?";
-        $st = $conn->prepare($query);
-        $st->bind_param('i', $id);
-        $st->execute();
-        $r = $st->get_result()->fetch_assoc();
+        $horario_id_final = $horario_id_url;
+        $hoy = date('Y-m-d');
 
-        if ($r) {
-            $nombre_alu = trim(($r['nombre'] ?? '') . ' ' . ($r['apellido'] ?? ''));
-            $hoy = date('Y-m-d'); 
-            $usuario_id = (int)$r['usuario_id'];
+        foreach ($ids_array as $res_id) {
+            $query = "SELECT r.*, u.nombre, u.apellido, h.id as hid, h.hora, h.instrumento, h.tipo_turno, p.nombre as prof_n, p.id as pid 
+          FROM reservas r 
+          JOIN horarios h ON r.horario_id = h.id 
+          JOIN usuarios u ON r.usuario_id = u.id
+          LEFT JOIN profesores p ON h.profesor_id = p.id
+          WHERE r.id = ?";
+            $st = $conn->prepare($query);
+            $st->bind_param('i', $res_id);
+            $st->execute();
+            $r = $st->get_result()->fetch_assoc();
 
-            // 1. Guardar en historial como 'cancelada'
-            $stH = $conn->prepare("INSERT INTO historial_reservas (reserva_id, usuario_id, profesor_id, nombre_alumno, nombre_profesor, instrumento, fecha_clase, hora, tipo_turno, estado) VALUES (?,?,?,?,?,?,?,?,?,'cancelada')");
-            $stH->bind_param('iiissssss', $id, $usuario_id, $r['pid'], $nombre_alu, $r['prof_n'], $r['instrumento'], $r['fecha'], $r['hora'], $r['tipo_turno']);
-            $stH->execute();
+            if ($r) {
+                $horario_id_final = (int)$r['hid'];
+                $nombre_alu = trim(($r['nombre'] ?? '') . ' ' . ($r['apellido'] ?? ''));
+                $instrumento_a_guardar = ($r['tipo_turno'] === 'taller') ? $r['instrumento'] : ($r['instrumento_reserva'] ?? $r['instrumento']);
+                $u_id = (int)$r['usuario_id'];
 
-            // 2. Borrar la reserva activa
-            $conn->query("DELETE FROM reservas WHERE id = $id");
-            // --- NOTIFICAR CANCELACIÓN A AMBOS ---
-            $id_sesion = (int)($_SESSION['user_id'] ?? 0);
-            $fecha_f = date('d/m', strtotime($r['fecha']));
-            $hora_f = substr($r['hora'], 0, 5);
-            $prof_id = (int)$r['pid'];
-            
-            if ($id_sesion !== $usuario_id) {
-                $msg_alu = "La administración ha cancelado tu reserva de {$r['instrumento']} ({$r['tipo_turno']}) el $fecha_f a las $hora_f hs con {$r['prof_n']}.";
-                enviarNotificacion($conn, $usuario_id, $msg_alu, 'danger', 'mis-reservas.php');
+                $estado_cancelada = 'cancelada';
+$stH = $conn->prepare("INSERT INTO historial_reservas (reserva_id, usuario_id, profesor_id, nombre_alumno, nombre_profesor, instrumento, fecha_clase, hora, tipo_turno, estado) VALUES (?,?,?,?,?,?,?,?,?,?)");
+$stH->bind_param('iiisssssss', $res_id, $u_id, $r['pid'], $nombre_alu, $r['prof_n'], $instrumento_a_guardar, $r['fecha'], $r['hora'], $r['tipo_turno'], $estado_cancelada);
+$stH->execute();
+
+                // 2. Borrar reserva[cite: 5]
+                $conn->query("DELETE FROM reservas WHERE id = $res_id");
+
+                // 3. Suscripción: horario_id = NULL (tu corrección importante)[cite: 5]
+                $stS = $conn->prepare("UPDATE suscripciones SET horario_id = NULL, activo = 0, fecha_fin = ? WHERE usuario_id = ? AND horario_id = ? AND activo = 1");
+                $stS->bind_param('sii', $hoy, $u_id, $horario_id_final);
+                $stS->execute();
+
+                if ($stS->affected_rows > 0) {
+                    $conn->query("UPDATE usuarios SET tiene_suscripcion = GREATEST(0, tiene_suscripcion - 1) WHERE id = $u_id");
+                }
+
+                // Notificación[cite: 5]
+                $fecha_f = date('d/m', strtotime($r['fecha']));
+                $msg_alu = "La administración ha cancelado tu reserva de $instrumento_a_guardar del $fecha_f.";
+                enviarNotificacion($conn, $u_id, $msg_alu, 'danger', 'mis-reservas.php');
             }
-
-            if ($prof_id > 0 && $id_sesion !== $prof_id) {
-                $msg_pro = "La administración ha cancelado tu reserva de {$r['instrumento']} ({$r['tipo_turno']}) el $fecha_f a las $hora_f hs con $nombre_alu.";
-                enviarNotificacion($conn, $prof_id, $msg_pro, 'danger', 'mis-reservas.php');
-            }
-            // --------------------------------------------
-
-            // 3. Marcamos la suscripción como inactiva y disminuimos el contador del usuario
-            $stS = $conn->prepare("UPDATE suscripciones SET activo = 0, fecha_fin = ? WHERE usuario_id = ? AND horario_id = ? AND activo = 1");
-            $stS->bind_param('sii', $hoy, $usuario_id, $r['hid']);
-            $stS->execute();
-
-            // Si se desactivó una suscripción (affected_rows > 0), restamos 1 al usuario
-            if ($stS->affected_rows > 0) {
-                $conn->query("UPDATE usuarios SET tiene_suscripcion = GREATEST(0, tiene_suscripcion - 1) WHERE id = $usuario_id");
-            }
-
-            // 4. Liberar cupo en el horario
-            $conn->query("UPDATE horarios SET reservas_actuales = GREATEST(0, reservas_actuales - 1) WHERE id = " . (int)$r['hid']);
-            
-            $conn->commit();
         }
-    } catch (Exception $e) {
-        if (isset($conn)) $conn->rollback();
-    }
+
+        // 4. Liberar cupos (se restan tantos como alumnos haya en el grupo)[cite: 5]
+        if ($horario_id_final > 0) {
+            $cant = count($ids_array);
+            $conn->query("UPDATE horarios SET reservas_actuales = GREATEST(0, reservas_actuales - $cant) WHERE id = $horario_id_final");
+        }
+
+        $conn->commit();
+    } catch (Exception $e) { $conn->rollback(); }
 }
 
 header('Location: ' . $from);
-exit;
+exit;

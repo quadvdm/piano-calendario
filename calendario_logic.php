@@ -148,4 +148,4 @@ $max_semanal = 2; // Valor por defecto
 if (!empty($resConfig)) {
     $max_semanal = (int)($resConfig[0]['valor'] ?? 2);
 }
-?>
+?>

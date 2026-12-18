@@ -13,57 +13,67 @@ $conn = $db->getConnection();
 $ahora_check = date('Y-m-d H:i:s');
 $check_query = "
     SELECT r.id AS reserva_id, r.fecha, r.usuario_id, r.horario_id,
-           h.hora, h.duracion_minutos, h.tipo_turno, h.instrumento, h.modalidad,
+           h.hora, h.duracion_minutos, h.tipo_turno, h.instrumento, h.modalidad, h.fecha_fin,
            u.nombre, u.apellido, p.nombre as prof_nombre, p.id as prof_id
     FROM reservas r
     JOIN horarios h ON r.horario_id = h.id
-    JOIN usuarios u ON u.id = r.usuario_id
+    JOIN usuarios u ON r.usuario_id = u.id
     LEFT JOIN profesores p ON h.profesor_id = p.id
-    WHERE r.estado IN ('pendiente', 'confirmada')";
+    WHERE r.estado IN ('confirmada') AND h.tipo_turno IN ('fijo', 'extra', 'taller')";
 
 $res_check = $conn->query($check_query);
+$horarios_a_eliminar = [];
 
 if ($res_check) {
-    while ($row = $res_check->fetch_assoc()) {
-        $fecha_inicio = $row['fecha'] . ' ' . $row['hora'];
-        $fecha_fin = date('Y-m-d H:i:s', strtotime($fecha_inicio . " + " . $row['duracion_minutos'] . " minutes"));
+    $conn->begin_transaction();
+    try {
+        while ($row = $res_check->fetch_assoc()) {
+            // El taller se evalúa en base a su fecha_fin
+            $fecha_base_evaluacion = ($row['tipo_turno'] === 'taller' && !empty($row['fecha_fin'])) ? $row['fecha_fin'] : $row['fecha'];
+            $fecha_inicio = $fecha_base_evaluacion . ' ' . $row['hora'];
+            $fecha_fin_clase = date('Y-m-d H:i:s', strtotime($fecha_inicio . " + " . $row['duracion_minutos'] . " minutes"));
 
-        if ($ahora_check > $fecha_fin) {
-            $conn->begin_transaction();
-            try {
+            if ($ahora_check > $fecha_fin_clase) {
                 $nombre_alu = trim($row['apellido'] . ' ' . $row['nombre']);
                 
-                $stH = $conn->prepare("INSERT INTO historial_reservas (reserva_id, usuario_id, profesor_id, nombre_alumno, nombre_profesor, instrumento, fecha_clase, hora, tipo_turno, estado, modalidad) VALUES (?,?,?,?,?,?,?,?,?, 'completada', ?)");
-                $stH->bind_param('iiisssssss',
+
+                $stH = $conn->prepare("INSERT INTO historial_reservas (reserva_id, usuario_id, profesor_id, nombre_alumno, nombre_profesor, instrumento, fecha_clase, fecha_fin, hora, tipo_turno, estado, modalidad) VALUES (?,?,?,?,?,?,?,?,?,?, 'completada', ?)");
+                $stH->bind_param('iiissssssss',
                     $row['reserva_id'], $row['usuario_id'], $row['prof_id'],
                     $nombre_alu, $row['prof_nombre'], $row['instrumento'],
-                    $row['fecha'], $row['hora'], $row['tipo_turno'], $row['modalidad']
+                    $row['fecha'], $row['fecha_fin'], $row['hora'], $row['tipo_turno'], $row['modalidad']
                 );
                 $stH->execute();
 
-                // --- ACTUALIZACIÓN DE CONTADORES ---
-                // Sumar al alumno
-                $conn->query("UPDATE usuarios SET clases_asistidas = clases_asistidas + 1 WHERE id = {$row['usuario_id']}");
-                
-                // Sumar al profesor (si existe)
-                if (!empty($row['prof_id'])) {
-                    $conn->query("UPDATE profesores SET clases_dictadas = clases_dictadas + 1 WHERE id = {$row['prof_id']}");
+                if ($row['tipo_turno'] !== 'taller') {
+                    $conn->query("UPDATE usuarios SET clases_asistidas = clases_asistidas + 1 WHERE id = {$row['usuario_id']}");
+                    if (!empty($row['prof_id'])) {
+                        $conn->query("UPDATE profesores SET clases_dictadas = clases_dictadas + 1 WHERE id = {$row['prof_id']}");
+                    }
                 }
 
                 if ($row['tipo_turno'] === 'fijo') {
                     $nueva_fecha = date('Y-m-d', strtotime($row['fecha'] . " + 7 days"));
                     $conn->query("UPDATE reservas SET fecha = '$nueva_fecha', estado = 'pendiente' WHERE id = {$row['reserva_id']}");
-                    $conn->query("UPDATE horarios SET fecha_especifica = '$nueva_fecha' WHERE id = {$row['horario_id']}");
                 } else {
                     $conn->query("DELETE FROM reservas WHERE id = {$row['reserva_id']}");
+                    // Marcar este horario (extra o taller) para eliminar definitivamente
+                    $horarios_a_eliminar[$row['horario_id']] = $row['tipo_turno'];
                 }
-                $conn->commit();
-            } catch (Exception $e) {
-                $conn->rollback();
             }
         }
+        
+        // Limpiar completamente de la base de datos los horarios finalizados
+        foreach ($horarios_a_eliminar as $h_id => $tipo) {
+            $conn->query("UPDATE suscripciones SET activo = 0, horario_id = NULL WHERE horario_id = $h_id");
+            $conn->query("DELETE FROM horarios WHERE id = $h_id");
+        }
+        
+        $conn->commit();
+    } catch (Exception $e) {
+        $conn->rollback();
     }
-}
+}   
 
 // --- CARGA DE DATOS PARA SELECTORES ---
 $instrumentos_db = $conn->query("SELECT nombre FROM instrumentos ORDER BY nombre ASC");
@@ -108,13 +118,30 @@ if($f_res['instr']) $where_res[] = "h.instrumento = '".$conn->real_escape_string
 if($f_res['prof'])  $where_res[] = "h.profesor_id = '".$conn->real_escape_string($f_res['prof'])."'";
 if($f_res['mod'])   $where_res[] = "h.modalidad = '".$conn->real_escape_string($f_res['mod'])."'";
 
-$sql_res = "SELECT r.*, u.nombre AS alumno_nombre, u.apellido AS alumno_apellido, 
-                    h.dia_semana, h.hora, h.instrumento, h.tipo_turno, h.duracion_minutos, h.modalidad, p.nombre AS profesor_nombre
+$sql_res = "SELECT 
+                GROUP_CONCAT(r.id SEPARATOR ',') AS ids_agrupados,
+                MIN(r.id) AS id, 
+                GROUP_CONCAT(IFNULL(r.asistencia_temporal, 'pendiente') SEPARATOR ',') AS estados_temporales,
+                COUNT(r.id) AS cant_alumnos,
+                SUBSTRING_INDEX(GROUP_CONCAT(u.nombre SEPARATOR '|'), '|', 1) AS alumno_nombre,
+                SUBSTRING_INDEX(GROUP_CONCAT(u.apellido SEPARATOR '|'), '|', 1) AS alumno_apellido,
+                GROUP_CONCAT(CONCAT(u.apellido, ' ', u.nombre) SEPARATOR '|') AS alumnos_para_js,
+                GROUP_CONCAT(CONCAT(u.apellido, ' ', u.nombre) SEPARATOR '<br>• ') AS alumnos_nombres,
+                h.id AS horario_id, h.dia_semana, h.hora, h.tipo_turno, h.duracion_minutos, h.modalidad, h.capacidad, h.fecha_fin,
+                h.instrumento AS instrumento_horario,
+                r.instrumento_reserva,
+                CASE 
+                    WHEN h.tipo_turno = 'taller' THEN h.instrumento 
+                    ELSE r.instrumento_reserva 
+                END AS instrumento_final,
+                p.nombre AS profesor_nombre, r.fecha, r.estado, 
+                MAX(r.observaciones) AS observaciones
             FROM reservas r
             JOIN usuarios u ON u.id = r.usuario_id
             JOIN horarios h ON h.id = r.horario_id
             LEFT JOIN profesores p ON p.id = h.profesor_id
             WHERE ".implode(" AND ", $where_res)."
+            GROUP BY h.id, r.fecha, r.estado
             ORDER BY r.fecha ASC LIMIT $limit OFFSET $offset_res";
 $res = $conn->query($sql_res);
 
@@ -143,9 +170,31 @@ if($f_his['dia']){
     $where_his[] = "DAYNAME(fecha_clase) = '$dia_en'";
 }
 
-$sql_his = "SELECT *, DAYNAME(fecha_clase) as dia_nombre_en FROM historial_reservas 
+$sql_his = "SELECT 
+                MIN(id) AS id, 
+                MIN(reserva_id) AS reserva_id,
+                MAX(estado) AS estado,
+                SUBSTRING_INDEX(GROUP_CONCAT(nombre_alumno SEPARATOR '|'), '|', 1) AS nombre_alumno,
+                fecha_clase, 
+                hora, 
+                tipo_turno, 
+                modalidad, 
+                instrumento, 
+                nombre_profesor,
+                DAYNAME(fecha_clase) as dia_nombre_en, 
+                COUNT(id) as cant_alumnos,
+                GROUP_CONCAT(CONCAT(nombre_alumno, '|', estado) SEPARATOR ';;') AS alumnos_agrupados
+            FROM historial_reservas 
             WHERE ".implode(" AND ", $where_his)." 
-            ORDER BY creado_en DESC LIMIT $limit OFFSET $offset_his";
+            GROUP BY 
+                fecha_clase, 
+                hora, 
+                profesor_id, 
+                instrumento, 
+                tipo_turno, 
+                modalidad,
+                nombre_profesor  -- Agregado para cumplir con ONLY_FULL_GROUP_BY
+            ORDER BY fecha_clase DESC, hora DESC LIMIT $limit OFFSET $offset_his";
 $res_historial = $conn->query($sql_his);
 
 function getPagingUrl(string $key, int $page): string {
@@ -156,63 +205,46 @@ function getPagingUrl(string $key, int $page): string {
 ?>
 
 <style>
-    .info-guide { background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.2); padding: 15px; border-radius: 12px; margin-bottom: 20px; display: flex; gap: 15px; align-items: flex-start; }
-    .info-guide i { color: #60a5fa; font-size: 1.2rem; margin-top: 2px; }
-    .info-guide p { margin: 0; font-size: 12.5px; color: #cbd5e1; line-height: 1.5; }
-
-    .header-section { display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px; }
-    .btn-new { background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: #fff; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 800; font-size: 13px; display: flex; align-items: center; gap: 8px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2); transition: all 0.2s; }
-    .btn-new:hover { transform: translateY(-2px); box-shadow: 0 6px 15px rgba(16, 185, 129, 0.3); }
-
-    .filter-wrapper { background: rgba(0, 0, 0, 0.3); padding: 15px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.05); margin-bottom: 25px; }
-    .filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; align-items: end; }
-    .filter-grid label { display: block; font-size: 8.5px; color: #6b7280; margin-bottom: 4px; font-weight: 800; text-transform: uppercase; }
-    .filter-grid input, .filter-grid select { background: #1d2942 !important; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; color: #fff; padding: 8px; font-size: 11px; width: 100%; outline: none; }
-    
-    .btn-search { background: #6366f1; color: #fff; border: none; padding: 10px; border-radius: 8px; font-weight: 800; cursor: pointer; font-size: 11px; }
-    .btn-all { background: rgba(255,255,255,0.05); color: #9ca3af; border: 1px solid rgba(255,255,255,0.1); padding: 10px; border-radius: 8px; text-decoration: none; text-align: center; font-size: 11px; font-weight: 800; }
-
-    .table-wrapper { background: rgba(255,255,255,.02); border-radius:14px; border:1px solid rgba(255,255,255,.08); overflow-x: auto; margin-bottom: 10px; }
-    .table { width:100%; border-collapse:collapse; min-width: 1000px; }
-    .table th { background: rgba(0,0,0,.2); color:#6b7280; font-size: 10px; text-transform: uppercase; padding: 12px; text-align: left; }
-    .table td { padding: 12px; border-bottom: 1px solid rgba(255,255,255,.05); font-size: 13px; }
-
-    .badge { display: inline-flex; padding: 4px 8px; border-radius: 6px; font-weight: 900; font-size: 10px; text-transform: uppercase; }
-    .badge-confirmada, .badge-completada { background: rgba(34,197,94,.14); color: #86efac; }
-    .badge-cancelada { background: rgba(239,68,68,.14); color: #fca5a5; }
-    .badge-trasladada { background: rgba(245,158,11,0.15); color: #fcd34d; }
-    .badge-pendiente { background: rgba(59,130,246,0.1); color: #60a5fa; }
-    .badge-fijo { background: rgba(99, 102, 241, 0.1); color: #a5b4fc; }
-    .badge-extra { background: rgba(236, 72, 153, 0.1); color: #f9a8d4; }
-    .badge-timer { background: rgba(59, 130, 246, 0.1); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); font-family: monospace; }
-    
-    .badge-presencial { background: rgba(16, 185, 129, 0.1); color: #10b981; }
-    .badge-domicilio { background: rgba(245, 158, 11, 0.1); color: #f59e0b; }
-    .badge-virtual { background: rgba(99, 102, 241, 0.1); color: #818cf8; }
-
-    .instr-text { color: #a78bfa; font-weight: 700; }
-    
-    .desc-cell { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #9ca3af; font-size: 11px; font-style: italic; cursor: help; }
-
-    .actions { display: flex; flex-direction: column; gap: 4px; }
-    .btn-action { padding: 6px 10px; display: flex; align-items: center; gap: 8px; border-radius: 6px; text-decoration: none; font-size: 10px; font-weight: 800; text-transform: uppercase; transition: all 0.2s; border: 1px solid rgba(255,255,255,0.05); width: fit-content; min-width: 100px; }
-    .btn-edit { background: rgba(99, 102, 241, 0.1); color: #818cf8; }
-    .btn-edit:hover { background: #6366f1; color: #fff; }
-    .btn-transfer { background: rgba(245, 158, 11, 0.1); color: #fbbf24; }
-    .btn-transfer:hover { background: #f59e0b; color: #fff; }
-    .btn-delete { background: rgba(239, 68, 68, 0.1); color: #f87171; }
-    .btn-delete:hover { background: #ef4444; color: #fff; }
-
-    .pagination { display: flex; gap: 5px; margin-top: 20px; justify-content: center; }
-    .page-link { padding: 8px 12px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: #fff; text-decoration: none; border-radius: 8px; font-size: 11px; }
-    .page-link.active { background: #6366f1; border-color: #6366f1; font-weight: bold; }
-
-    details summary::-webkit-details-marker {
-        display: none;
-    }
-    details summary:hover {
-        color: #fff !important;
-    }
+body{font-size:16px;color:#f1f5f9;margin:0;padding:10px}
+/* EXPANSIÓN TOTAL PC */
+.header-section,.filter-wrapper,.table-wrapper,.info-guide,.pagination,h2,main,.container,.content-wrapper{width:99%!important;max-width:none!important;margin:10px auto!important;box-sizing:border-box}
+.header-section{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+.header-section h1{font-size:32px;font-weight:800;margin:0}
+.btn-new{background:linear-gradient(135deg,#10b981 0%,#059669 100%);color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:800;font-size:16px;display:flex;align-items:center;gap:8px;box-shadow:0 4px 15px rgba(16,185,129,.3)}
+/* Filtros y Tabla */
+.filter-wrapper{background:rgba(0,0,0,.4);padding:15px;border-radius:15px;border:1px solid rgba(255,255,255,.08);margin-bottom:20px}
+.filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;align-items:end}
+.filter-grid label{display:block;font-size:11px;color:#94a3b8;margin-bottom:5px;font-weight:800;text-transform:uppercase}
+.filter-grid input,.filter-grid select{background:#1d2942!important;border:1px solid rgba(255,255,255,.15);border-radius:8px;color:#fff;padding:10px;font-size:15px;width:100%;outline:none}
+.btn-search{background:#6366f1;color:#fff;border:none;padding:10px;border-radius:8px;font-weight:800;cursor:pointer;font-size:15px}.btn-all{background:rgba(255,255,255,.05);color:#cbd5e1;border:1px solid rgba(255,255,255,.1);padding:10px;border-radius:8px;text-decoration:none;text-align:center;font-size:15px;font-weight:800}
+.table-wrapper{background:rgba(255,255,255,.02);border-radius:12px;border:1px solid rgba(255,255,255,.08);overflow-x:auto;margin-bottom:20px}
+.table{width:100%;border-collapse:collapse;min-width:1000px}
+.table th{background:rgba(0,0,0,.25);color:#94a3b8;font-size:12px;text-transform:uppercase;padding:15px;text-align:left;font-weight:800}
+.table td{padding:15px;border-bottom:1px solid rgba(255,255,255,.05);font-size:16px;vertical-align:middle}
+.table td strong{font-size:18px;color:#fff;display:block}
+/* BADGES DE ESTADOS Y TURNOS */
+.badge{display:inline-flex;padding:6px 12px;border-radius:6px;font-weight:900;font-size:11px;text-transform:uppercase;border:1px solid transparent}
+.badge-confirmada,.badge-completada,.badge-asistió{background:rgba(34,197,94,.15);color:#4ade80;border-color:rgba(34,197,94,.3)}
+.badge-cancelada,.badge-ausente,.badge-rechazada{background:rgba(239,68,68,.15);color:#f87171;border-color:rgba(239,68,68,.3)}
+.badge-trasladada,.badge-pendiente{background:rgba(245,158,11,.15);color:#fbbf24;border-color:rgba(245,158,11,.3)}
+.badge-fijo{background:rgba(99,102,241,.15);color:#818cf8;border-color:rgba(99,102,241,.3)}
+.badge-extra{background:rgba(236,72,153,.15);color:#f472b6;border-color:rgba(236,72,153,.3)}
+.badge-taller{background:rgba(168,85,247,.15);color:#c084fc;border-color:rgba(168,85,247,.4)}
+.badge-timer{background:rgba(15,23,42,.6);color:#60a5fa;border:1px solid rgba(59,130,246,.4);font-family:monospace;font-size:13px;margin-top:5px}
+/* Botones y Acciones */
+.instr-text{color:#a78bfa;font-weight:800;font-size:17px}
+.actions{display:flex;flex-direction:column;gap:5px;width:150px}
+.btn-action{padding:10px;display:flex;align-items:center;justify-content:center;gap:8px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:800;text-transform:uppercase;width:100%;box-sizing:border-box;border:1px solid rgba(255,255,255,.05)}
+.btn-edit{background:rgba(99,102,241,.15);color:#a5b4fc}.btn-transfer{background:rgba(245,158,11,.15);color:#fcd34d}.btn-delete{background:rgba(239,68,68,.15);color:#fca5a5}
+/* Extras */
+details summary{cursor:pointer;outline:none;font-weight:800;color:#818cf8;font-size:14px}
+details summary::-webkit-details-marker{display:none}
+.pagination{display:flex;gap:8px;justify-content:center;margin:30px 0}.page-link{padding:10px 16px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);color:#fff;text-decoration:none;border-radius:10px;font-size:16px;font-weight:700}.page-link.active{background:#6366f1;border-color:#6366f1}
+.info-guide{background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.3);padding:15px;border-radius:12px;display:flex;gap:15px;font-size:15px;color:#cbd5e1;line-height:1.4}
+.table-wrapper::-webkit-scrollbar{height:8px}.table-wrapper::-webkit-scrollbar-thumb{background:rgba(99,102,241,.3);border-radius:10px}
+/* NOTIFICACIÓN DE ERROR (TOAST) */
+.toast-error{position:fixed;top:20px;right:20px;background:#ef4444;color:#fff;padding:15px 25px;border-radius:12px;font-size:14px;font-weight:800;box-shadow:0 10px 20px rgba(0,0,0,0.4);z-index:9999;display:flex;align-items:center;gap:10px;animation:slideIn 0.3s ease-out}
+@keyframes slideIn{from{transform:translateX(100%)}to{transform:translateX(0)}}
 </style>
 
 <div class="header-section">
@@ -323,16 +355,38 @@ function getPagingUrl(string $key, int $page): string {
         </thead>
         <tbody>
             <?php while($r = $res->fetch_assoc()): 
-                $t_inicio = strtotime($r['fecha'] . ' ' . $r['hora']);
+                // Para el taller, el timer contará hasta la fecha de finalización
+                $fecha_base_timer = ($r['tipo_turno'] === 'taller' && !empty($r['fecha_fin'])) ? $r['fecha_fin'] : $r['fecha'];
+                $t_inicio = strtotime($fecha_base_timer . ' ' . $r['hora']);
                 $t_fin = $t_inicio + ($r['duracion_minutos'] * 60);
                 $mod_class = 'badge-' . strtolower(str_replace(' ', '', $r['modalidad']));
             ?>
             <tr data-inicio="<?= $t_inicio ?>" data-fin="<?= $t_fin ?>">
                 <td style="color:#6b7280">#<?=$r['id']?></td>
-                <td><strong><?=htmlspecialchars($r['alumno_apellido'].' '.$r['alumno_nombre'])?></strong></td>
+                <td>
+                    <?php if($r['tipo_turno'] === 'taller'): ?>
+                        <div style="background: rgba(99, 102, 241, 0.15); padding: 12px; border-radius: 12px; border: 1px solid rgba(99, 102, 241, 0.3);">
+                            <strong style="color: #a5b4fc; font-size: 15px; display: block; margin-bottom: 5px;">
+                                <i class="fas fa-users"></i> <?=$r['cant_alumnos']?> / <?=$r['capacidad']?> Cupos
+                            </strong>
+                            <details>
+                                <summary style="cursor:pointer; color: #6366f1; font-weight: 800; font-size: 13px;">VER ALUMNOS</summary>
+                                <div style="margin-top:10px; line-height:1.6; color: #cbd5e1; font-size: 15px;">• <?=$r['alumnos_nombres']?></div>
+                            </details>
+                        </div>
+                    <?php else: ?>
+                        <strong style="font-size: 17px;"><?= htmlspecialchars($r['alumno_apellido'] . ' ' . $r['alumno_nombre']) ?></strong>
+                    <?php endif; ?>
+                </td>
                 <td><span class="badge badge-<?=$r['tipo_turno']?>"><?=$r['tipo_turno']?></span></td>
                 <td><span class="badge <?=$mod_class?>"><?=$r['modalidad']?></span></td>
-                <td><?=$r['dia_semana']?><br><small><?=date('d/m/Y', strtotime($r['fecha']))?></small></td>
+                <td>
+                    <?=$r['dia_semana']?><br>
+                    <small><?=date('d/m/Y', strtotime($r['fecha']))?></small>
+                    <?php if ($r['tipo_turno'] === 'taller' && !empty($r['fecha_fin'])): ?>
+                        <br><small style="color: #c084fc; font-weight: 800;">al <?=date('d/m/Y', strtotime($r['fecha_fin']))?></small>
+                    <?php endif; ?>
+                </td>
                 <td>
                     <strong><?=substr($r['hora'],0,5)?></strong><br>
                     <span class="badge badge-timer countdown">Cargando...</span>
@@ -340,7 +394,10 @@ function getPagingUrl(string $key, int $page): string {
                 <td style="font-size: 12px; color: #9ca3af; font-weight: 600;">
                     <i class="far fa-clock" style="opacity: 0.5; margin-right: 4px;"></i><?= $r['duracion_minutos'] ?> min
                 </td>
-                <td><span class="instr-text"><?=$r['instrumento']?></span><br><small style="color:#9ca3af"><?=$r['profesor_nombre']?></small></td>
+                <td>
+    <span class="instr-text"><?= htmlspecialchars($r['instrumento_final']) ?></span><br>
+    <small style="color:#9ca3af"><?= htmlspecialchars($r['profesor_nombre']) ?></small>
+</td>
                 
                 <td class="desc-cell" title="<?= htmlspecialchars($r['observaciones'] ?? '') ?>">
                     <?= !empty($r['observaciones']) ? htmlspecialchars($r['observaciones']) : '<span style="opacity:0.3">-</span>' ?>
@@ -349,17 +406,35 @@ function getPagingUrl(string $key, int $page): string {
                 <td><span class="badge badge-<?=$r['estado']?>"><?=$r['estado']?></span></td>
                 <td>
                     <div class="actions">
-                        <a href="reservas-editar.php?id=<?=$r['id']?>" class="btn-action btn-edit" title="Editar">
-                            <i class="fas fa-edit"></i> <span>Editar</span>
-                        </a>
-                        <?php if($r['tipo_turno'] === 'fijo'): ?>
-                            <a href="reservas-trasladar.php?id=<?=$r['id']?>" class="btn-action btn-transfer" title="Trasladar clase" onclick="return confirm('¿Trasladar clase a la semana que viene?')">
-                                <i class="fas fa-calendar-plus"></i> <span>Trasladar</span>
+                        <?php if ($r['estado'] === 'pendiente'): ?>
+                            <a href="reservas-decision.php?ids=<?= $r['ids_agrupados'] ?>&accion=confirmar" 
+                               class="btn-action" style="background:#10b981; color:#fff;">
+                                <i class="fas fa-check"></i> CONFIRMAR
+                            </a>
+                            <a href="reservas-decision.php?ids=<?= $r['ids_agrupados'] ?>&accion=rechazar" 
+                               class="btn-action btn-delete" 
+                               onclick="return confirm('¿Rechazar toda esta solicitud?')">
+                                <i class="fas fa-times"></i> RECHAZAR
+                            </a>
+                        <?php else: ?>
+                            <a href="reservas-editar.php?id=<?= explode(',', $r['ids_agrupados'])[0] ?>" class="btn-action btn-edit">
+                                <i class="fas fa-edit"></i> EDITAR
+                            </a>
+                            
+                            <?php if($r['tipo_turno'] === 'fijo'): ?>
+                                <a href="reservas-trasladar.php?id=<?= explode(',', $r['ids_agrupados'])[0] ?>&ids=<?= $r['ids_agrupados'] ?>" 
+                                   class="btn-action btn-transfer" 
+                                   onclick="return confirm('¿Trasladar clase a la semana que viene?')">
+                                    <i class="fas fa-calendar-plus"></i> TRASLADAR
+                                </a>
+                            <?php endif; ?>
+                            
+                            <a href="reservas-eliminar.php?id=<?= explode(',', $r['ids_agrupados'])[0] ?>&ids=<?= $r['ids_agrupados'] ?>&horario_id=<?= $r['horario_id'] ?>" 
+                               class="btn-action btn-delete" 
+                               onclick="return confirm('¿Eliminar reserva?')">
+                                <i class="fas fa-trash-alt"></i> CANCELAR
                             </a>
                         <?php endif; ?>
-                        <a href="reservas-eliminar.php?id=<?=$r['id']?>" class="btn-action btn-delete" title="Borrar / Cancelar" onclick="return confirm('¿Eliminar reserva?')">
-                            <i class="fas fa-trash-alt"></i> <span>Cancelar</span>
-                        </a>
                     </div>
                 </td>
             </tr>
@@ -436,8 +511,39 @@ function getPagingUrl(string $key, int $page): string {
             <tr>
                 <td style="color:#6b7280">#<?=$h['id']?></td>
                 <td style="color:#6366f1">#<?=$h['reserva_id']?></td>
-                <td><?=$dia_esp?><br><small><?=date('d/m/Y', strtotime($h['fecha_clase']))?></small></td>
-                <td><strong><?=htmlspecialchars($h['nombre_alumno'])?></strong></td>
+                <td>
+                    <?=$dia_esp?><br>
+                    <small><?=date('d/m/Y', strtotime($h['fecha_clase']))?></small>
+                    <?php if ($h['tipo_turno'] === 'taller' && !empty($h['fecha_fin'])): ?>
+                        <br><small style="color: #c084fc; font-weight: 800;">al <?=date('d/m/Y', strtotime($h['fecha_fin']))?></small>
+                    <?php endif; ?>
+                </td>
+                <td>
+    <?php if($h['cant_alumnos'] > 1 || $h['tipo_turno'] === 'taller'): ?>
+        <div style="background: rgba(99, 102, 241, 0.15); padding: 12px; border-radius: 12px; border: 1px solid rgba(99, 102, 241, 0.3);">
+            <strong style="color: #a5b4fc; font-size: 15px; display: block; margin-bottom: 5px;">
+                <i class="fas fa-users"></i> <?= $h['cant_alumnos'] ?> Alumnos
+            </strong>
+            <details>
+                <summary style="cursor:pointer; color: #6366f1; font-weight: 800; font-size: 13px;">VER ALUMNOS</summary>
+                <div style="margin-top:10px; line-height:1.6; color: #cbd5e1; font-size: 15px;">
+                    <?php 
+                    $alumnos_lista = explode(';;', $h['alumnos_agrupados']);
+                    foreach($alumnos_lista as $alu_str):
+                        $parts = explode('|', $alu_str);
+                        $nom = htmlspecialchars($parts[0] ?? '');
+                    ?>
+                        <div style="margin-bottom: 5px;">
+                            • <?= $nom ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </details>
+        </div>
+    <?php else: ?>
+        <strong style="font-size: 17px;"><?= htmlspecialchars($h['nombre_alumno']) ?></strong>
+    <?php endif; ?>
+</td>
                 <td><span class="badge <?=$mod_class_h?>"><?=$h['modalidad']?></span></td>
                 <td><span class="instr-text"><?=$h['instrumento']?></span><br><small><?=$h['nombre_profesor']?></small></td>
                 <td><span class="badge badge-<?=$h['estado']?>"><?=$h['estado']?></span></td>
@@ -562,4 +668,24 @@ document.addEventListener('click', function(e) {
 window.addEventListener('popstate', () => {
     cargarReservas(location.href, false);
 });
-</script>
+
+document.addEventListener('DOMContentLoaded', () => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const errorMsg = urlParams.get('error');
+
+    if (errorMsg) {
+        const toast = document.createElement('div');
+        toast.className = 'toast-error';
+        toast.innerHTML = `<i class="fas fa-exclamation-circle"></i> ${decodeURIComponent(errorMsg)}`;
+        document.body.appendChild(toast);
+        
+        // Limpiar la URL para que no aparezca el error al recargar
+        window.history.replaceState({}, document.title, window.location.pathname);
+        
+        setTimeout(() => {
+            toast.style.opacity = '0';
+            setTimeout(() => toast.remove(), 500);
+        }, 4000);
+    }
+});
+</script>

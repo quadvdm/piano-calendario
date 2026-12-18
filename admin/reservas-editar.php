@@ -1,5 +1,5 @@
 <?php
-// admin/reservas-editar.php — EDITAR RESERVA (Admin) con Reciclaje de Suscripciones
+// admin/reservas-editar.php — EDITAR RESERVA (Admin)
 declare(strict_types=1);
 date_default_timezone_set('America/Argentina/Buenos_Aires');
 
@@ -22,253 +22,267 @@ if ($id <= 0) {
     exit;
 }
 
-// 1. CARGAR DATOS DE LA RESERVA ACTUAL
-$query = "SELECT r.*, u.id AS alumno_id, u.nombre AS alu_nom, u.apellido AS alu_ape, 
-                 h.id AS hid, h.dia_semana, h.hora, h.duracion_minutos, h.instrumento, h.tipo_turno, h.fecha_especifica, 
-                 h.profesor_id, p.nombre AS profesor_nombre
-          FROM reservas r
-          JOIN usuarios u ON u.id = r.usuario_id
-          JOIN horarios h ON h.id = r.horario_id
-          LEFT JOIN profesores p ON p.id = h.profesor_id
-          WHERE r.id = ? LIMIT 1";
-$st = $conn->prepare($query);
-$st->bind_param('i', $id);
-$st->execute();
-$reserva = $st->get_result()->fetch_assoc();
+// 1. CARGAR DATOS BASE
+$query_base = "SELECT h.*, p.nombre AS profesor_nombre, r.fecha as fecha_reserva, r.estado as estado_reserva, r.observaciones as observaciones_reserva, r.instrumento_reserva 
+               FROM reservas r 
+               JOIN horarios h ON r.horario_id = h.id 
+               LEFT JOIN profesores p ON h.profesor_id = p.id 
+               WHERE r.id = ? LIMIT 1";
+$st_base = $conn->prepare($query_base);
+$st_base->bind_param('i', $id);
+$st_base->execute();
+$horario_data = $st_base->get_result()->fetch_assoc();
 
-if (!$reserva) {
-    header('Location: reservas.php?err=' . urlencode('Reserva no encontrada'));
+if (!$horario_data) {
+    header('Location: reservas.php?err=' . urlencode('Reserva/Horario no encontrado'));
     exit;
 }
 
-// 2. OBTENER USUARIOS ACTIVOS EXCLUYENDO AL PROFESOR DEL HORARIO
-$profesor_id_excluir = (int)$reserva['profesor_id'];
-$resUsuarios = $conn->query("SELECT id, nombre, apellido, rol FROM usuarios WHERE activo=1 AND id != $profesor_id_excluir ORDER BY apellido ASC");
-$usuarios_lista = $resUsuarios->fetch_all(MYSQLI_ASSOC);
+$horario_id = (int)$horario_data['id'];
+$es_taller = ($horario_data['tipo_turno'] === 'taller');
+$fecha_clase = $horario_data['fecha_reserva'];
+$profesor_id_actual = (int)$horario_data['profesor_id'];
 
-// 3. PROCESAR GUARDADO
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $nuevo_usuario_id = (int)($_POST['usuario_id'] ?? 0);
-    $nuevo_estado = (string)($_POST['estado'] ?? 'confirmada');
-    $observaciones = trim((string)($_POST['descripcion'] ?? '')); 
-    
-    $antiguo_usuario_id = (int)$reserva['alumno_id'];
-    $horario_id = (int)$reserva['hid'];
-    $fecha_clase = $reserva['fecha'];
-    $hoy = date('Y-m-d');
-
-    if ($nuevo_usuario_id <= 0) {
-        $error = 'Debes seleccionar un usuario válido.';
-    } else {
-        $conn->begin_transaction();
-        try {
-            // --- VALIDACIÓN DE SOLAPAMIENTO ---
-            $hora_inicio = $reserva['hora'];
-            $duracion = (int)$reserva['duracion_minutos'];
-            $hora_fin = date('H:i:s', strtotime($hora_inicio . " + $duracion minutes"));
-
-            $sql_solape = "SELECT r.id FROM reservas r
-                           JOIN horarios h ON r.horario_id = h.id
-                           WHERE r.usuario_id = ? AND r.id != ? AND r.fecha = ?
-                             AND r.estado IN ('confirmada', 'pendiente')
-                             AND ((h.hora < ? AND ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) > ?) OR
-                                 (? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ? >= h.hora))";
-
-            $st_sol = $conn->prepare($sql_solape);
-            $st_sol->bind_param('iisssss', $nuevo_usuario_id, $id, $fecha_clase, $hora_fin, $hora_inicio, $hora_inicio, $hora_fin);
-            $st_sol->execute();
-            if ($st_sol->get_result()->num_rows > 0) {
-                throw new Exception("El usuario seleccionado ya tiene otra clase programada en este horario.");
-            }
-
-            // --- GESTIÓN DE SUSCRIPCIONES (Lógica de Reciclaje) ---
-            $nueva_suscripcion_id = $reserva['suscripcion_id'];
-
-            if ($reserva['tipo_turno'] === 'fijo' && $nuevo_usuario_id !== $antiguo_usuario_id) {
-                
-                // 1. DESACTIVAR SUSCRIPCIÓN DEL ALUMNO ANTERIOR
-                $stOld = $conn->prepare("UPDATE suscripciones SET horario_id = NULL, activo = 0, fecha_fin = ? WHERE usuario_id = ? AND horario_id = ? AND activo = 1");
-                $stOld->bind_param('sii', $hoy, $antiguo_usuario_id, $horario_id);
-                $stOld->execute();
-                
-                // RESTAR contador al usuario anterior (solo si realmente se desactivó una suscripción)
-                if ($stOld->affected_rows > 0) {
-                    $conn->query("UPDATE usuarios SET tiene_suscripcion = GREATEST(0, tiene_suscripcion - 1) WHERE id = $antiguo_usuario_id");
-                }
-
-                // 2. RECICLAR O CREAR PARA EL NUEVO ALUMNO
-                $stRec = $conn->prepare("SELECT id, activo FROM suscripciones WHERE usuario_id = ? AND horario_id = ? LIMIT 1");
-                $stRec->bind_param('ii', $nuevo_usuario_id, $horario_id);
-                $stRec->execute();
-                $resRec = $stRec->get_result()->fetch_assoc();
-
-                if ($resRec) {
-                    // REUTILIZAR: Reactivamos la existente
-                    $nueva_suscripcion_id = (int)$resRec['id'];
-                    $conn->query("UPDATE suscripciones SET activo = 1, fecha_inicio = '$fecha_clase', fecha_fin = NULL WHERE id = $nueva_suscripcion_id");
-                } else {
-                    // CREAR: Nueva entrada
-                    $stInsSus = $conn->prepare("INSERT INTO suscripciones (usuario_id, horario_id, fecha_inicio, activo) VALUES (?, ?, ?, 1)");
-                    $stInsSus->bind_param('iis', $nuevo_usuario_id, $horario_id, $fecha_clase);
-                    $stInsSus->execute();
-                    $nueva_suscripcion_id = (int)$conn->insert_id;
-                }
-                
-                // SUMAR contador al nuevo alumno
-                $conn->query("UPDATE usuarios SET tiene_suscripcion = tiene_suscripcion + 1 WHERE id = $nuevo_usuario_id");
-            }
-
-            // --- ACTUALIZAR ESTADÍSTICAS ---
-            if ($nuevo_usuario_id !== $antiguo_usuario_id) {
-                $conn->query("UPDATE usuarios SET total_reservas = GREATEST(0, total_reservas - 1) WHERE id = $antiguo_usuario_id");
-
-                $sqlNew = "UPDATE usuarios SET 
-                            total_reservas = total_reservas + 1,
-                            primera_reserva = IFNULL(primera_reserva, ?),
-                            ultima_reserva = GREATEST(IFNULL(ultima_reserva, ?), ?)
-                            WHERE id = ?";
-                $stNewUser = $conn->prepare($sqlNew);
-                $stNewUser->bind_param('sssi', $fecha_clase, $fecha_clase, $fecha_clase, $nuevo_usuario_id);
-                $stNewUser->execute();
-            }
-
-            // 4. ACTUALIZAR EL REGISTRO DE LA RESERVA
-            $sqlUpd = "UPDATE reservas SET usuario_id = ?, estado = ?, observaciones = ?, suscripcion_id = ? WHERE id = ?";
-            $stUpd = $conn->prepare($sqlUpd);
-            $stUpd->bind_param('issii', $nuevo_usuario_id, $nuevo_estado, $observaciones, $nueva_suscripcion_id, $id);
-            $stUpd->execute();
-
-            // --- NUEVO: NOTIFICACIONES DE EDICIÓN ---
-            $id_sesion = (int)($_SESSION['user_id'] ?? 0);
-            $fecha_f = date('d/m', strtotime($fecha_clase));
-            $hora_f = substr($hora_inicio, 0, 5);
-            $estado_txt = ($nuevo_estado === 'pendiente') ? ' (Pendiente a confirmar)' : '';
-            $prof_id = (int)$reserva['profesor_id'];
-
-            if ($nuevo_usuario_id !== $antiguo_usuario_id) {
-                // Se cambió el alumno de la clase
-                $res_new = $conn->query("SELECT nombre, apellido FROM usuarios WHERE id=$nuevo_usuario_id");
-                $new_u = $res_new->fetch_assoc();
-                $nombre_new = trim(($new_u['nombre']??'') . ' ' . ($new_u['apellido']??''));
-
-                // Aviso a quien perdió el turno
-                if ($id_sesion !== $antiguo_usuario_id) {
-                    $msg_old = "Tu reserva de {$reserva['instrumento']} el $fecha_f a las $hora_f hs con {$reserva['profesor_nombre']} ha sido reasignada a otro usuario.";
-                    enviarNotificacion($conn, $antiguo_usuario_id, $msg_old, 'warning', 'mis-reservas.php');
-                }
-                // Aviso a quien ganó el turno
-                if ($id_sesion !== $nuevo_usuario_id) {
-                    $msg_new = "Se te ha asignado la reserva de {$reserva['instrumento']} el $fecha_f a las $hora_f hs con {$reserva['profesor_nombre']}$estado_txt.";
-                    enviarNotificacion($conn, $nuevo_usuario_id, $msg_new, 'success', 'mis-reservas.php');
-                }
-                // Aviso al profesor del cambio
-                if ($id_sesion !== $prof_id) {
-                    $msg_pro = "Tu clase de {$reserva['instrumento']} del $fecha_f a las $hora_f hs fue reasignada de {$reserva['alu_nom']} a $nombre_new$estado_txt.";
-                    enviarNotificacion($conn, $prof_id, $msg_pro, 'info', 'mis-reservas.php');
-                }
-            } else if ($nuevo_estado !== $reserva['estado']) {
-                // Solo cambió el estado a pendiente o confirmada
-                if ($id_sesion !== $antiguo_usuario_id) {
-                    $msg_est_alu = "El estado de tu clase de {$reserva['instrumento']} el $fecha_f a las $hora_f hs ha cambiado a: " . strtoupper($nuevo_estado) . ".";
-                    enviarNotificacion($conn, $antiguo_usuario_id, $msg_est_alu, 'info', 'mis-reservas.php');
-                }
-                if ($id_sesion !== $prof_id) {
-                    $msg_est_pro = "El estado de tu clase de {$reserva['instrumento']} del $fecha_f con {$reserva['alu_nom']} ha cambiado a: " . strtoupper($nuevo_estado) . ".";
-                    enviarNotificacion($conn, $prof_id, $msg_est_pro, 'info', 'mis-reservas.php');
-                }
-            }
-
-            if (!empty($observaciones)) {
-                $msg_obs = "Administración dejó una nota en tu clase de {$reserva['instrumento']} ($fecha_f): \"$observaciones\"";
-                enviarNotificacion($conn, $nuevo_usuario_id, $msg_obs, 'info', 'mis-reservas.php');
-            }
-
-
-            $conn->commit();
-            echo "<script>window.location.href='reservas.php?ok=1';</script>";
-            exit;
-
-        } catch (Exception $e) {
-            $conn->rollback();
-            $error = $e->getMessage();
+// 2. OBTENER INSTRUMENTOS DEL HORARIO Y SEPARARLOS INDIVIDUALMENTE SI TIENEN COMAS
+$instrumentos_raw = $horario_data['instrumento'] ?? '';
+$lista_instrumentos = [];
+if (!empty($instrumentos_raw)) {
+    $tokens = explode(',', $instrumentos_raw);
+    foreach ($tokens as $token) {
+        $t_limpio = trim($token);
+        if ($t_limpio !== '') {
+            $lista_instrumentos[] = $t_limpio;
         }
     }
 }
+$lista_instrumentos = array_unique($lista_instrumentos);
 
-$fecha_f = date('d/m/Y', strtotime($reserva['fecha']));
-$hora_f = substr($reserva['hora'], 0, 5);
+// 3. OBTENER ALUMNOS ACTUALES
+$query_alumnos = "SELECT r.id as reserva_id, r.usuario_id, r.suscripcion_id, u.nombre, u.apellido, u.rol 
+                  FROM reservas r 
+                  JOIN usuarios u ON r.usuario_id = u.id 
+                  WHERE r.horario_id = ? AND r.fecha = ?";
+$st_alumnos = $conn->prepare($query_alumnos);
+$st_alumnos->bind_param('is', $horario_id, $fecha_clase);
+$st_alumnos->execute();
+$alumnos_db = $st_alumnos->get_result()->fetch_all(MYSQLI_ASSOC);
+
+$alumnos_actuales_ids = array_column($alumnos_db, 'usuario_id');
+$reservas_actuales_map = [];
+foreach($alumnos_db as $a) {
+    $reservas_actuales_map[(int)$a['usuario_id']] = ['reserva_id' => (int)$a['reserva_id'], 'suscripcion_id' => $a['suscripcion_id']];
+}
+
+// 4. OBTENER TODOS LOS USUARIOS ACTIVOS
+$resUsuarios = $conn->query("SELECT id, nombre, apellido, rol FROM usuarios WHERE activo=1 AND id != $profesor_id_actual ORDER BY apellido ASC");
+$usuarios_lista = $resUsuarios->fetch_all(MYSQLI_ASSOC);
+
+// 5. PROCESAR GUARDADO
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $nuevo_estado = (string)($_POST['estado'] ?? 'confirmada');
+    $observaciones = trim((string)($_POST['descripcion'] ?? ''));
+    $nuevo_instrumento = trim((string)($_POST['instrumento_reserva'] ?? ''));
+    $usuarios_seleccionados = array_unique(array_map('intval', $_POST['usuarios_ids'] ?? []));
+    $nueva_capacidad = (int)($_POST['capacidad'] ?? $horario_data['capacidad']);
+
+    $conn->begin_transaction();
+    try {
+        if (empty($usuarios_seleccionados)) throw new Exception('La clase no puede quedar vacía.');
+        if (!$es_taller && count($usuarios_seleccionados) > 1) throw new Exception('Turno individual: solo 1 alumno.');
+        if (empty($nuevo_instrumento)) throw new Exception('Debe seleccionar un instrumento.');
+
+        $h_inicio = $horario_data['hora'];
+        $h_fin = date('H:i:s', strtotime($h_inicio . " + {$horario_data['duracion_minutos']} minutes"));
+
+        // ELIMINAR LOS QUE YA NO ESTÁN
+        $eliminados = array_diff($alumnos_actuales_ids, $usuarios_seleccionados);
+        foreach ($eliminados as $u_id) {
+            $r_id = $reservas_actuales_map[$u_id]['reserva_id'];
+            $conn->query("DELETE FROM reservas WHERE id = $r_id");
+            $conn->query("UPDATE usuarios SET total_reservas = GREATEST(0, total_reservas - 1) WHERE id = $u_id");
+        }
+
+        // PROCESAR NUEVOS Y MANTENIDOS
+        foreach ($usuarios_seleccionados as $u_id) {
+            if (!in_array($u_id, $alumnos_actuales_ids)) {
+                // VALIDAR SOLAPE
+                $sql_sol = "SELECT r.id FROM reservas r JOIN horarios h ON r.horario_id = h.id WHERE r.usuario_id = ? AND r.fecha = ? AND r.estado IN ('confirmada', 'pendiente') AND ((h.hora < ? AND ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) > ?) OR (? < ADDTIME(h.hora, SEC_TO_TIME(h.duracion_minutos * 60)) AND ? >= h.hora))";
+                $st_s = $conn->prepare($sql_sol);
+                $st_s->bind_param('isssss', $u_id, $fecha_clase, $h_fin, $h_inicio, $h_inicio, $h_fin);
+                $st_s->execute();
+                if ($st_s->get_result()->num_rows > 0) throw new Exception("ID $u_id ya tiene clase en este horario.");
+
+                // INSERTAR
+                $ins = $conn->prepare("INSERT INTO reservas (usuario_id, horario_id, fecha, estado, observaciones, instrumento_reserva) VALUES (?, ?, ?, ?, ?, ?)");
+                $ins->bind_param('iissss', $u_id, $horario_id, $fecha_clase, $nuevo_estado, $observaciones, $nuevo_instrumento);
+                $ins->execute();
+            } else {
+                // ACTUALIZAR EXISTENTE
+                $r_id = $reservas_actuales_map[$u_id]['reserva_id'];
+                $st_upd = $conn->prepare("UPDATE reservas SET estado = ?, observaciones = ?, instrumento_reserva = ? WHERE id = ?");
+                $st_upd->bind_param('sssi', $nuevo_estado, $observaciones, $nuevo_instrumento, $r_id);
+                $st_upd->execute();
+            }
+        }
+
+        $conn->query("UPDATE horarios SET capacidad = $nueva_capacidad, reservas_actuales = ".count($usuarios_seleccionados)." WHERE id = $horario_id");
+        $conn->commit();
+        echo "<script>window.location.href='reservas.php?ok=1';</script>";
+        exit;
+    } catch (Exception $e) { $conn->rollback(); $error = $e->getMessage(); }
+}
+
+// Limpiar la descripción si trae un '0' residual de la base de datos
+$obs_actual = $horario_data['observaciones_reserva'];
+$obs_limpia = ($obs_actual === '0' || $obs_actual === 0 || $obs_actual === null) ? '' : (string)$obs_actual;
 ?>
 
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 <style>
-    :root { --card:#1f2937; --bg:#111827; --muted:#9ca3af; --border:rgba(255,255,255,0.08); --pri:#4f46e5; --accent:#6366f1; }
+    :root { --card:#1f2937; --bg:#0f172a; --muted:#9ca3af; --border:rgba(255,255,255,0.08); --pri:#4f46e5; }
     .container-edit { max-width: 700px; margin: 40px auto; padding: 0 20px; font-family: 'Inter', sans-serif; }
-    .info-card { background: linear-gradient(165deg, #1e293b 0%, #0f172a 100%); border: 1px solid var(--border); border-radius: 24px; padding: 30px; margin-bottom: 25px; box-shadow: 0 20px 50px rgba(0,0,0,0.3); }
-    .profesor-name { font-size: 28px; font-weight: 800; color: #fff; margin: 0; display: flex; align-items: center; gap: 12px; }
+    .info-card { background: linear-gradient(165deg, #1e293b 0%, #0f172a 100%); border: 1px solid var(--border); border-radius: 24px; padding: 30px; margin-bottom: 25px; }
     .form-edit { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 24px; padding: 35px; color: #fff; }
     .field-group { margin-bottom: 25px; }
     label { display: block; font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 10px; }
-    select, textarea { width: 100%; padding: 16px; border-radius: 14px; background: #0f172a; border: 1px solid var(--border); color: #fff; font-size: 15px; outline: none; }
-    .btn-group { display: flex; gap: 15px; margin-top: 35px; }
-    .btn { padding: 16px; border-radius: 14px; font-weight: 800; font-size: 14px; cursor: pointer; text-align: center; border: none; flex: 1; text-decoration: none; }
-    .btn-save { background: var(--pri); color: #fff; }
-    .btn-cancel { background: rgba(255,255,255,0.05); color: #9ca3af; border: 1px solid var(--border); }
-    .alert-err { background: rgba(239,68,68,0.1); color: #fca5a5; padding: 15px; border-radius: 12px; border: 1px solid rgba(239,68,68,0.2); margin-bottom: 20px; font-weight: 700; text-align: center; }
+    select, input, textarea { width: 100%; padding: 16px; border-radius: 14px; background: #0f172a; border: 1px solid var(--border); color: #fff; outline: none; }
+    
+    .alumnos-lista-visual { display: flex; flex-direction: column; gap: 8px; margin-top: 15px; }
+    .alumno-item { background: rgba(79, 70, 229, 0.1); border: 1px solid rgba(79, 70, 229, 0.3); padding: 12px 16px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; animation: fadeIn 0.3s ease; }
+    .alumno-item span { font-size: 14px; font-weight: 600; color: #e2e8f0; }
+    .btn-remove { background: rgba(239, 68, 68, 0.2); color: #f87171; border: none; width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-weight: bold; transition: 0.2s; }
+    .btn-remove:hover { background: #ef4444; color: #fff; }
+
+    .select2-container--default .select2-selection--single { background-color: #0f172a !important; border: 1px solid var(--border) !important; border-radius: 14px !important; height: 54px !important; display: flex; align-items: center; }
+    .select2-container--default .select2-selection--single .select2-selection__rendered { color: #fff !important; }
+    .select2-dropdown { background-color: #0f172a !important; border: 1px solid var(--pri) !important; border-radius: 14px !important; color: #fff !important; }
+    .select2-results__option { background-color: #0f172a !important; padding: 12px !important; }
+    .select2-container--default .select2-results__option--highlighted[aria-selected] { background-color: var(--pri) !important; }
+
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
 </style>
 
 <div class="container-edit">
     <div class="info-card">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px;">
-            <span style="font-size: 10px; color: var(--muted); font-weight: 700;">ID RESERVA #<?= $id ?></span>
-            <span style="padding: 5px 12px; border-radius: 8px; font-size: 10px; font-weight: 900; background: rgba(99, 102, 241, 0.2); color: #a5b4fc;">
-                <?= strtoupper($reserva['tipo_turno']) ?>
-            </span>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 20px;">
+            <span style="font-size: 10px; color: var(--muted); font-weight: 700;">H-<?= $horario_id ?></span>
+            <span style="padding: 5px 12px; border-radius: 8px; font-size: 10px; font-weight: 900; background: rgba(99, 102, 241, 0.2); color: #a5b4fc;"><?= strtoupper($horario_data['tipo_turno']) ?></span>
         </div>
-        <h2 class="profesor-name"><i class="fas fa-user-tie" style="color: var(--pri);"></i> <?= h($reserva['profesor_nombre']) ?></h2>
-        <p style="color: var(--muted); margin-top: 10px; font-size: 14px;"><i class="fas fa-music"></i> Instrumento: <strong><?= h($reserva['instrumento']) ?></strong></p>
-        <div style="display: flex; gap: 40px; border-top: 1px solid var(--border); margin-top: 20px; padding-top: 20px;">
-            <div>
-                <span style="font-size: 10px; color: var(--muted); display: block;">FECHA</span>
-                <span style="color: #f1f5f9; font-weight: 600;"><?= $reserva['dia_semana'] ?> <?= $fecha_f ?></span>
-            </div>
-            <div>
-                <span style="font-size: 10px; color: var(--muted); display: block;">HORA</span>
-                <span style="color: #f1f5f9; font-weight: 600;"><?= $hora_f ?> HS</span>
-            </div>
-        </div>
+        <h2 style="color:#fff; margin:0; font-weight:800;"><?= h($horario_data['profesor_nombre']) ?></h2>
+        <p style="color:var(--muted); margin:10px 0 0 0; font-size:14px;"><?= h($horario_data['instrumento_reserva']) ?> | <?= $horario_data['dia_semana'] ?> <?= date('d/m', strtotime($fecha_clase)) ?> a las <?= substr($horario_data['hora'], 0, 5) ?> hs</p>
     </div>
 
-    <?php if ($error): ?><div class="alert-err">✗ <?= h($error) ?></div><?php endif; ?>
+    <?php if ($error): ?><div style="background:rgba(239,68,68,0.1); color:#fca5a5; padding:15px; border-radius:12px; border:1px solid rgba(239,68,68,0.2); margin-bottom:20px; font-weight:700; text-align:center;">✗ <?= h($error) ?></div><?php endif; ?>
 
     <div class="form-edit">
-        <form method="POST" onsubmit="return confirm('¿Confirmas que deseas aplicar los cambios?');">
+        <form method="POST" id="formEditar">
+            
             <div class="field-group">
-                <label>Usuario Responsable</label>
-                <select name="usuario_id" required>
-                    <?php foreach($usuarios_lista as $u): ?>
-                        <option value="<?= $u['id'] ?>" <?= ($u['id'] == $reserva['alumno_id']) ? 'selected' : '' ?>>
-                            <?= h($u['apellido'] . " " . $u['nombre']) ?> [<?= strtoupper($u['rol']) ?>]
-                        </option>
+                <label>Instrumento de la Reserva</label>
+                <select name="instrumento_reserva" required>
+                    <option value="">-- Selecciona un instrumento --</option>
+                    <?php foreach($lista_instrumentos as $inst_nombre): 
+                        $selected = ($horario_data['instrumento_reserva'] === $inst_nombre) ? 'selected' : '';
+                    ?>
+                        <option value="<?= h($inst_nombre) ?>" <?= $selected ?>><?= h($inst_nombre) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
 
             <div class="field-group">
+                <label>Buscar y Agregar Alumno</label>
+                <select id="buscador_alumnos" class="js-buscador">
+                    <option value="">-- Escribe el nombre del alumno --</option>
+                    <?php foreach($usuarios_lista as $u): ?>
+                        <option value="<?= $u['id'] ?>" data-nombre="<?= h($u['apellido'] . ' ' . $u['nombre']) ?>" data-rol="<?= strtoupper($u['rol']) ?>">
+                            <?= h($u['apellido'] . " " . $u['nombre']) ?> [<?= strtoupper($u['rol']) ?>]
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+
+                <div class="alumnos-lista-visual" id="lista_alumnos">
+                    <!-- Aquí JS dibujará los alumnos -->
+                </div>
+            </div>
+
+            <?php if ($es_taller): ?>
+            <div class="field-group">
+                <label>Capacidad del Taller</label>
+                <input type="number" name="capacidad" value="<?= (int)$horario_data['capacidad'] ?>" min="1">
+            </div>
+            <?php endif; ?>
+
+            <div class="field-group">
                 <label>Estado</label>
                 <select name="estado">
-                    <option value="confirmada" <?= ($reserva['estado'] !== 'pendiente') ? 'selected' : '' ?>>✓ Confirmada</option>
-                    <option value="pendiente" <?= ($reserva['estado'] === 'pendiente') ? 'selected' : '' ?>>⏳ Pendiente</option>
+                    <option value="confirmada" <?= ($horario_data['estado_reserva'] !== 'pendiente') ? 'selected' : '' ?>>✓ Confirmada</option>
+                    <option value="pendiente" <?= ($horario_data['estado_reserva'] === 'pendiente') ? 'selected' : '' ?>>⏳ Pendiente</option>
                 </select>
             </div>
 
             <div class="field-group">
                 <label>Descripción / Notas</label>
-                <textarea name="descripcion" rows="4"><?= h((string)$reserva['observaciones']) ?></textarea>
+                <textarea name="descripcion" rows="3"><?= h($obs_limpia) ?></textarea>
             </div>
 
-            <div class="btn-group">
-                <a href="reservas.php" class="btn btn-cancel">Descartar</a>
-                <button type="submit" class="btn btn-save">Guardar Cambios</button>
+            <div class="btn-group" style="display:flex; gap:15px; margin-top:30px;">
+                <a href="reservas.php" style="flex:1; text-align:center; text-decoration:none; padding:16px; border-radius:14px; background:rgba(255,255,255,0.05); color:var(--muted); font-weight:800;">Descartar</a>
+                <button type="submit" style="flex:2; padding:16px; border-radius:14px; background:var(--pri); color:#fff; border:none; font-weight:800; cursor:pointer;">Guardar Cambios</button>
             </div>
         </form>
     </div>
 </div>
+
+<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+<script>
+const alumnosIniciales = <?= json_encode($alumnos_db) ?>;
+const esTaller = <?= $es_taller ? 'true' : 'false' ?>;
+
+function agregarAlumnoLista(id, nombreCompleto) {
+    if ($(`.alumno-item[data-id="${id}"]`).length > 0) return;
+
+    if (!esTaller) $('#lista_alumnos').empty();
+
+    const html = `
+        <div class="alumno-item" data-id="${id}">
+            <span>${nombreCompleto}</span>
+            <button type="button" class="btn-remove" onclick="quitarAlumno(${id})">×</button>
+            <input type="hidden" name="usuarios_ids[]" value="${id}">
+        </div>
+    `;
+    $('#lista_alumnos').append(html);
+    actualizarBuscador();
+}
+
+function quitarAlumno(id) {
+    $(`.alumno-item[data-id="${id}"]`).remove();
+    actualizarBuscador();
+}
+
+function actualizarBuscador() {
+    $('#buscador_alumnos').val('').trigger('change');
+}
+
+$(document).ready(function() {
+    $('#buscador_alumnos').select2({
+        width: '100%',
+        templateResult: function(data) {
+            if (!data.id) return data.text;
+            if ($(`.alumno-item[data-id="${data.id}"]`).length > 0) return null;
+            return data.text;
+        }
+    });
+
+    $('#buscador_alumnos').on('select2:select', function(e) {
+        const data = e.params.data;
+        const nombre = $(data.element).data('nombre');
+        const rol = $(data.element).data('rol');
+        agregarAlumnoLista(data.id, `${nombre} [${rol}]`);
+    });
+
+    alumnosIniciales.forEach(a => {
+        agregarAlumnoLista(a.usuario_id, `${a.apellido} ${a.nombre} [${a.rol.toUpperCase()}]`);
+    });
+});
+</script>

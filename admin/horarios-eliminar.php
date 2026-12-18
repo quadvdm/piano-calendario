@@ -73,4 +73,4 @@ try {
     
     header('Location: horarios.php?error=' . urlencode('Error técnico: ' . $e->getMessage()));
     exit;
-}
+}

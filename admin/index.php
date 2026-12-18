@@ -265,4 +265,4 @@ $cancelacionesMes = (int)($stCanc->get_result()->fetch_assoc()['c'] ?? 0);
 </div>
 
 </body>
-</html>
+</html>

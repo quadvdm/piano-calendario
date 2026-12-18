@@ -27,7 +27,7 @@ if ($reserva_id <= 0) {
 
 // 1. Obtener datos antes de borrar para el historial
 $sql = "
-    SELECT r.*, h.profesor_id, h.hora, p.nombre AS profesor, h.instrumento AS instrumento, 
+    SELECT r.*, h.profesor_id, h.hora, p.nombre AS profesor, r.instrumento_reserva AS instrumento, 
            u.nombre, u.apellido
     FROM reservas r
     INNER JOIN horarios h ON r.horario_id = h.id
@@ -81,7 +81,7 @@ try {
     // NOTIFICAR CANCELACIÓN (Turnos Extras)
     $id_sesion = (int)($_SESSION['user_id'] ?? 0);
     $id_alumno = (int)$reserva['usuario_id']; 
-    $inst = $reserva['instrumento'] ?? 'clase';
+    $inst = $reserva['instrumento_reserva'] ?? $reserva['instrumento'] ?? 'clase';
     
     $nom_alu = trim(($reserva['nombre'] ?? '') . ' ' . ($reserva['apellido'] ?? ''));
     $nom_prof = $reserva['profesor'] ?? 'Profesor';
@@ -112,4 +112,4 @@ try {
     $conn->rollback();
     header('Location: mis-reservas.php?err=error_proceso');
 }
-exit;
+exit;

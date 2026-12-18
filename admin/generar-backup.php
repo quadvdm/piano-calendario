@@ -14,7 +14,7 @@ require_once dirname(__DIR__) . '/config/database.php';
 $db = Database::getInstance();
 $conn = $db->getConnection();
 
-$email_destino = "tu_correo@gmail.com"; 
+$email_destino = "anima.flautarpa@gmail.com"; 
 
 $backup_dir = __DIR__ . '/backups';
 if (!is_dir($backup_dir)) { mkdir($backup_dir, 0777, true); }
@@ -126,4 +126,4 @@ if (!$es_cron) {
     echo "<a href='backups/{$archivo_nombre}' target='_blank' style='display:inline-block; padding: 12px 25px; background: #8b5cf6; color: #fff; text-decoration: none; border-radius: 10px; font-weight: bold;'>Ver Reporte Completo</a>";
     echo "</div>";
 }
-?>
+?>
